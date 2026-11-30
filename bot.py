@@ -36,6 +36,8 @@ from backtest import (
 from calendar_filter import get_upcoming_news, is_high_impact_news_time
 from config import (
     ALLOW_OPEN_ADMIN,
+    ANTI_TILT_MAX_STREAK,
+    ANTI_TILT_PAUSE_MIN,
     AUTO_DISABLE_WR_THRESHOLD,
     BIQUOTE_ENABLED,
     CONFLUENCE_MODE,
@@ -48,17 +50,22 @@ from config import (
     LAB_DAYS,
     LAB_SOURCE,
     MAX_ACTIVE_PER_CURRENCY,
+    META_FILTER_ENABLED,
     NEWS_BLACKOUT_MINS,
     PAIRS_MAP,
     PAYOUT,
     PRUNE_MIN_TRADES,
     PRUNE_WR_THRESHOLD,
+    SR_BOOST_ATR,
+    SR_LIVE_FILTER_ENABLED,
+    SR_VETO_ATR,
     YAHOO_PAIRS_MAP,
     normalize_pair_name,
 )
 from finnhub_ws import get_live_price, get_live_quote, start_finnhub_ws, stop_finnhub_ws
 from market_data import fetch_biquote_ohlc, fetch_biquote_quote
-from quality_gate import SegmentFilter, SignalGate
+from meta_filter import MetaFilter
+from quality_gate import AntiTiltGuard, SegmentFilter, SignalGate
 from reversion_engine import ReversionGuard
 from strategy_engine import (
     ALL_STRATEGY_KEYS,
@@ -152,6 +159,8 @@ def _get_runtime_settings():
 signal_gate = SignalGate(max_ccy_exposure=MAX_ACTIVE_PER_CURRENCY)
 reversion_guard = ReversionGuard()
 segment_filter = SegmentFilter(database, break_even=lambda: 1.0 / (1.0 + _get_runtime_settings()["payout"]), min_trades=40)
+anti_tilt = AntiTiltGuard(ANTI_TILT_MAX_STREAK, ANTI_TILT_PAUSE_MIN)
+meta_filter = MetaFilter(database.get_closed_signals_for_ml)
 bot = None
 _LAB_LOCK = threading.Lock()
 _LAB_RUNNING = False
@@ -397,6 +406,16 @@ def start_auto_scanner_loop():
         while True:
             try:
                 if AUTO_SCAN_CHATS:
+                    tilt_ok, tilt_reason = anti_tilt.check(database.get_recent_closed_signals)
+                    if not tilt_ok:
+                        if tilt_reason.startswith("Anti-Tilt:"):
+                            for chat_id in list(AUTO_SCAN_CHATS):
+                                try:
+                                    bot.send_message(chat_id=chat_id, text=f"🛑 <b>{html.escape(tilt_reason)}</b>\nАвтоскан призупинено. Ручний «📡 Сигнал зараз» працює.", parse_mode="HTML")
+                                except Exception:
+                                    pass
+                        time.sleep(max(1.0, 62.0 - (time.time() % 60)))
+                        continue
                     _warm_scan_caches()
                     for chat_id in list(AUTO_SCAN_CHATS):
                         with ThreadPoolExecutor(max_workers=4) as executor:
@@ -656,6 +675,26 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
             return False, "Сигнал застарів"
 
         rt = _get_runtime_settings()
+
+        if SR_LIVE_FILTER_ENABLED and frames is not None and frames.get("5m") is not None:
+            try:
+                sr_plan = sr_levels.analyze_pair_sr(pair_name, frames.get("5m"), frames.get("15m"), frames.get("60m"), live_price=live)
+                sr_ok, sr_note = sr_levels.check_sr_live_filter(sr_plan, cand, live_price=live, veto_atr=SR_VETO_ATR, boost_atr=SR_BOOST_ATR)
+            except Exception as e:
+                logger.warning(f"S/R live-фільтр пропущено: {e}")
+                sr_ok, sr_note = True, ""
+            if not sr_ok:
+                return False, sr_note
+            if sr_note:
+                cand["sr_note"] = sr_note
+
+        if META_FILTER_ENABLED:
+            ml_ok, ml_prob, ml_reason = meta_filter.evaluate(cand, now.hour, 1.0 / (1.0 + rt["payout"]))
+            if not ml_ok:
+                return False, ml_reason
+            if ml_prob is not None:
+                cand["ml_prob"] = round(ml_prob, 3)
+
         entry = float(live or cand["current_price"])
         expiration = get_strategy_expiration(cand)
         text = signal_card(pair_name, cand, entry, now, tz_name=rt["timezone"])
@@ -1132,7 +1171,8 @@ def _settings_summary_text(rt=None):
         f"• Стратегій у реєстрі: <b>{len(STRATEGIES_META)}</b> (видалено: {len(load_deleted_strategies())})\n"
         f"• Авто-вимкнення: <b>&lt;{rt['wr_threshold'] * 100:.0f}%</b> · Поріг видалення: <b>&lt;{rt['prune_threshold'] * 100:.0f}%</b> (≥{rt['prune_min_trades']} угод)\n"
         f"• Lab: <b>{src_lbl} {rt['bt_days']}д</b> · Конфлюентність: <b>{rt['conflict_mode']}</b> (≥{rt['confluence_threshold']:.1f})\n"
-        f"• Експірація: <b>{rt['expiry_mode']}</b> · Новини: <b>±{rt['news_blackout_mins']} хв</b> · Виплата: <b>{int(rt['payout'] * 100)}%</b> (беззбиток {be:.1f}%)"
+        f"• Експірація: <b>{rt['expiry_mode']}</b> · Новини: <b>±{rt['news_blackout_mins']} хв</b> · Виплата: <b>{int(rt['payout'] * 100)}%</b> (беззбиток {be:.1f}%)\n"
+        f"• S/R live-фільтр: <b>{'ON' if SR_LIVE_FILTER_ENABLED else 'OFF'}</b> · Anti-Tilt: <b>{ANTI_TILT_MAX_STREAK} збитків → {ANTI_TILT_PAUSE_MIN} хв</b> · Meta-ML: <b>{'ON' if META_FILTER_ENABLED else 'OFF'}</b>"
     )
 
 
@@ -1175,6 +1215,36 @@ def handle_check_command(update, context):
         return
     msg = update.effective_message.reply_text(f"🔍 Аналізую <b>{html.escape(pair)}</b>…", parse_mode="HTML")
     threading.Thread(target=lambda: bot.edit_message_text(chat_id=update.effective_chat.id, message_id=msg.message_id, text=_build_pair_radar(pair), parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(f"📡 Сигнал ({pair})", callback_data=f"scan|pair|{pair}")], [InlineKeyboardButton("⬅️ Інша пара", callback_data="check_menu")]])), daemon=True).start()
+
+
+def _health_text() -> str:
+    rt = _get_runtime_settings()
+    be = 1.0 / (1.0 + rt["payout"])
+    tilt = anti_tilt.status()
+    ml = meta_filter.status(be)
+    try:
+        active_cnt = len(database.get_pending_signals())
+    except Exception:
+        active_cnt = "?"
+    if not META_FILTER_ENABLED:
+        ml_line = "OFF"
+    elif ml["active"]:
+        ml_line = f"ACTIVE ({ml['samples']} угод, OOS {ml['oos_wr']}%)"
+    else:
+        ml_line = html.escape(str(ml["reason"]))
+    tilt_line = f"ПАУЗА ({tilt['mins_left']} хв)" if tilt["paused"] else "OK"
+    return (
+        "🩺 <b>Healthcheck</b>\n"
+        f"• Стратегій: <b>{len(STRATEGIES_META)}</b> | Активних угод: <b>{active_cnt}</b>\n"
+        f"• Автоскан чатів: <b>{len(AUTO_SCAN_CHATS)}</b> | Режим: <b>{rt['conflict_mode']}</b> / <b>{rt['expiry_mode']}</b>\n"
+        f"• S/R Live-фільтр: <b>{'ON' if SR_LIVE_FILTER_ENABLED else 'OFF'}</b>\n"
+        f"• Anti-Tilt: <b>{tilt_line}</b> (поріг {tilt['max_streak']} збитків)\n"
+        f"• Meta-ML: <b>{ml_line}</b>"
+    )
+
+
+def handle_health_command(update, context):
+    update.effective_message.reply_text(_health_text(), parse_mode="HTML")
 
 
 def handle_size_command(update, context):
@@ -1495,6 +1565,8 @@ def handle_callback(update, context):
                     strategies_status.update(load_all_strategy_config(STRATEGIES_CONFIG_FILE))
                 AUTO_SCAN_CHATS.clear()
                 signal_gate.reset()
+                anti_tilt.reset()
+                meta_filter.reset()
                 _safe_edit(query, f"✅ <b>БД і конфіг обнулено.</b> Таблиці: <code>{html.escape(', '.join(res.get('tables') or []))}</code>", parse_mode="HTML", reply_markup=inline_main_keyboard(chat_id))
             except Exception as e:
                 _safe_edit(query, f"❌ Помилка: {html.escape(str(e)[:120])}", parse_mode="HTML", reply_markup=settings_menu_keyboard())
@@ -1709,6 +1781,7 @@ def main():
     updater.dispatcher.add_handler(CommandHandler("menu", handle_menu_command))
     updater.dispatcher.add_handler(CommandHandler("check", handle_check_command))
     updater.dispatcher.add_handler(CommandHandler("size", handle_size_command))
+    updater.dispatcher.add_handler(CommandHandler("health", handle_health_command))
     updater.dispatcher.add_handler(CommandHandler("backtest", handle_backtest_command))
     updater.dispatcher.add_handler(CommandHandler("export", handle_export_command))
     updater.dispatcher.add_handler(CommandHandler("lab_run", handle_lab_run_command))
