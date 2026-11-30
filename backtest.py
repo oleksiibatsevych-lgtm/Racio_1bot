@@ -13,7 +13,7 @@ import pandas as pd
 import yfinance as yf
 
 import database
-from config import AUTO_DISABLE_WR_THRESHOLD, BIQUOTE_ENABLED, PAIRS_MAP, PAYOUT, PRUNE_MIN_TRADES, PRUNE_WR_THRESHOLD, YAHOO_PAIRS_MAP
+from config import AUTO_DISABLE_WR_THRESHOLD, BIQUOTE_ENABLED, PAIRS_MAP, PAYOUT, PRUNE_MIN_TRADES, PRUNE_WR_THRESHOLD, WF_EMBARGO_MIN, YAHOO_PAIRS_MAP
 from market_data import download_dukascopy_chunked, fetch_biquote_ohlc
 from quality_gate import SignalGate, wilson_bounds
 from reversion_engine import PRESETS, calculate_indicators as reversion_indicators, candidates_from_indicators, load_strategy_config
@@ -83,6 +83,32 @@ def simulate_reversion_pair(pair_name, df_5m, strategies_status=None, start=None
     return trades
 
 
+def compute_walk_forward_summary(trades: list[dict], payout: float = PAYOUT, embargo_min: int = WF_EMBARGO_MIN, fracs=(0.6, 0.75)) -> list[dict]:
+    """
+    Purged walk-forward: угоди сортуються за часом входу; OOS-частина починається
+    через embargo_min хвилин ПІСЛЯ точки розрізу (щоб угоди, що перетинаються з точкою розрізу
+    за часом експірації, не «підглядали»). Повертає OOS@frac для кожного розрізу.
+    """
+    if len(trades) < 30:
+        return []
+    ordered = sorted(trades, key=lambda t: pd.Timestamp(t["entry_time"]))
+    be = 1.0 / (1.0 + float(payout))
+    embargo = pd.Timedelta(minutes=max(0, int(embargo_min)))
+    out = []
+    for frac in fracs:
+        q_idx = min(len(ordered) - 1, max(0, int((len(ordered) - 1) * frac)))
+        cut_ts = pd.Timestamp(ordered[q_idx]["entry_time"]) + embargo
+        oos = [t for t in ordered if pd.Timestamp(t["entry_time"]) >= cut_ts]
+        if len(oos) < 12:
+            continue
+        wins = sum(1 for t in oos if t["win"])
+        total = len(oos)
+        wr = wins / total
+        ev = wr * float(payout) - (1.0 - wr)
+        out.append({"frac_pct": int(round(frac * 100)), "wins": wins, "total": total, "win_rate": round(wr * 100, 1), "ev_pct": round(ev * 100, 1), "beats_be": wr >= be})
+    return out
+
+
 def summarize(trades, title, payout: float = PAYOUT, wr_threshold: float = AUTO_DISABLE_WR_THRESHOLD):
     if not trades:
         return f"{title}\nСигналів не знайдено."
@@ -102,6 +128,12 @@ def summarize(trades, title, payout: float = PAYOUT, wr_threshold: float = AUTO_
         gw, gn = int(g["win"].sum()), len(g)
         ico = "🟢" if gw / gn >= be else ("🟡" if gw / gn >= float(wr_threshold) else "🔴")
         lines.append(f"{ico} {tf}: {gw}/{gn} ({gw / gn * 100:.1f}%)")
+    wf_rows = compute_walk_forward_summary(trades, payout)
+    if wf_rows:
+        lines.append(f"\n🔬 <b>Purged Walk-Forward</b> (ембарго {WF_EMBARGO_MIN} хв):")
+        for r in wf_rows:
+            ico = "🟢" if r["beats_be"] else "🔴"
+            lines.append(f"{ico} OOS@{r['frac_pct']}%: {r['wins']}/{r['total']} ({r['win_rate']:.1f}%) · EV {r['ev_pct']:+.1f}%")
     lines.append("\n📋 <b>Топ і слабкі стратегії:</b>")
     stats = sorted(((int(g["win"].sum()) / len(g), len(g), int(g["win"].sum()), st) for st, g in df.groupby("strategy")), reverse=True)
     shown = stats if len(stats) <= 30 else (stats[:15] + stats[-10:])
