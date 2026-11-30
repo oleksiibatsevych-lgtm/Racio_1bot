@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import statistics
 import threading
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pandas as pd
 from numpy.lib.stride_tricks import sliding_window_view
 
 import reversion_engine as rev
+from config import CONFLUENCE_FAMILY_CAP, CONFLUENCE_REGIME_WEIGHTING
 from strategies_100 import EXTENDED_CATEGORIES, EXTENDED_META, eval_extended_strategy
 from trading_sessions import LONDON, NEW_YORK, is_killzone, session_allowed, session_name
 
@@ -249,18 +251,87 @@ def calculate_dynamic_expiration(candidates: list[dict], expiry_mode: str = "DYN
     return max(3, min(res, 60))
 
 
+def _median(vals: list[float]) -> float | None:
+    return float(statistics.median(vals)) if vals else None
+
+
+def regime_multiplier(cand: dict, adx_val: float | None, chop_val: float | None) -> tuple[float, str]:
+    """Множник ваги стратегії залежно від режиму ринку: тренд / рейндж / змішаний."""
+    if adx_val is None or chop_val is None:
+        return 1.0, "NEUTRAL"
+    meta = STRATEGIES_META.get(cand.get("strategy", ""), {})
+    cat = cand.get("category") or meta.get("category", "OTHER")
+    reg = cand.get("regime") or meta.get("regime", "ANY")
+
+    if adx_val >= 26 and chop_val < 44:
+        if cat in ("TREND", "VOL") or reg in ("TREND", "BREAKOUT"):
+            return 1.15, "TREND"
+        if cat in ("REV", "MEAN") or reg == "RANGE":
+            return 0.45, "TREND"
+        return 1.0, "TREND"
+    if chop_val >= 52 and adx_val <= 23:
+        if cat in ("REV", "MEAN", "PA") or reg == "RANGE":
+            return 1.15, "RANGE"
+        if cat == "TREND" or reg == "TREND":
+            return 0.5, "RANGE"
+        return 1.0, "RANGE"
+    return 1.0, "MIXED"
+
+
+def _effective_weight(cand: dict, med_adx, med_chop, strategy_weights, regime_weighting: bool) -> float:
+    base = get_candidate_weight(cand, strategy_weights)
+    if not regime_weighting:
+        return base
+    adx_v = cand.get("adx") if cand.get("adx") is not None else med_adx
+    chop_v = cand.get("chop") if cand.get("chop") is not None else med_chop
+    return base * regime_multiplier(cand, adx_v, chop_v)[0]
+
+
+def side_confluence_score(side_cands: list[dict], med_adx, med_chop, family_cap: float, strategy_weights=None, regime_weighting: bool = True) -> tuple[float, dict, str]:
+    """
+    Сума ваг одного напрямку: вага кожної стратегії × режимний множник; внесок кожної
+    «родини» (категорії) обмежений family_cap, щоб 10 схожих осциляторів не рахувались як 10 незалежних доказів;
+    за кожну додаткову категорію — бонус різноманітності +0.15.
+    """
+    if not side_cands:
+        return 0.0, {}, "NEUTRAL"
+    by_cat: dict[str, float] = {}
+    reg_ctx = "NEUTRAL"
+    for c in side_cands:
+        base_w = get_candidate_weight(c, strategy_weights)
+        mult, ctx = 1.0, "NEUTRAL"
+        if regime_weighting:
+            adx_v = c.get("adx") if c.get("adx") is not None else med_adx
+            chop_v = c.get("chop") if c.get("chop") is not None else med_chop
+            mult, ctx = regime_multiplier(c, adx_v, chop_v)
+        reg_ctx = ctx
+        cat = c.get("category") or STRATEGIES_META.get(c.get("strategy", ""), {}).get("category", "OTHER")
+        by_cat[cat] = by_cat.get(cat, 0.0) + max(0.05, base_w * mult)
+    if family_cap and family_cap > 0:
+        capped = sum(min(v, family_cap) for v in by_cat.values())
+    else:
+        capped = sum(by_cat.values())
+    diversity_bonus = 0.15 * max(0, len(by_cat) - 1)
+    return capped + diversity_bonus, by_cat, reg_ctx
+
+
 def resolve_confluence(
     candidates: list[dict],
     conflict_mode: str = "CONC",
     threshold: float = 1.0,
     expiry_mode: str = "DYN",
     strategy_weights: dict | None = None,
+    family_cap: float | None = None,
+    regime_weighting: bool | None = None,
 ) -> tuple[list[dict], str]:
     if not candidates:
         return [], "Немає вхідних умов від стратегій"
     mode = str(conflict_mode or "CONC").upper()
     exp_mode = str(expiry_mode or "DYN").upper()
     th = float(threshold or 1.0)
+    cap = CONFLUENCE_FAMILY_CAP if family_cap is None else float(family_cap)
+    cap = max(0.8, cap) if cap > 0 else 0.0
+    reg_w = CONFLUENCE_REGIME_WEIGHTING if regime_weighting is None else bool(regime_weighting)
 
     if mode == "IND":
         out = []
@@ -274,10 +345,13 @@ def resolve_confluence(
             out.append(c2)
         return out, "OK"
 
+    med_adx = _median([float(c["adx"]) for c in candidates if c.get("adx") is not None])
+    med_chop = _median([float(c["chop"]) for c in candidates if c.get("chop") is not None])
+
     calls = [c for c in candidates if c.get("signal") == "CALL"]
     puts = [c for c in candidates if c.get("signal") == "PUT"]
-    call_score = sum(get_candidate_weight(c, strategy_weights) for c in calls)
-    put_score = sum(get_candidate_weight(c, strategy_weights) for c in puts)
+    call_score, call_cats, call_ctx = side_confluence_score(calls, med_adx, med_chop, cap, strategy_weights, reg_w)
+    put_score, put_cats, put_ctx = side_confluence_score(puts, med_adx, med_chop, cap, strategy_weights, reg_w)
     net = call_score - put_score
 
     if calls and puts and (abs(net) < 1e-9 or (len(calls) == len(puts) and abs(net) < 0.35)):
@@ -286,9 +360,14 @@ def resolve_confluence(
         return [], f"Слабка конфлюентність: |{net:+.2f}| < порогу {th:.2f} ({len(calls)} CALL / {len(puts)} PUT)"
 
     win_dir = "CALL" if net > 0 else "PUT"
+    win_cats = sorted((call_cats if net > 0 else put_cats).keys())
+    reg_ctx = call_ctx if net > 0 else put_ctx
     winners = sorted(
         calls if net > 0 else puts,
-        key=lambda c: (get_candidate_weight(c, strategy_weights), c.get("priority", STRATEGIES_META.get(c.get("strategy", ""), {}).get("priority", 50))),
+        key=lambda c: (
+            _effective_weight(c, med_adx, med_chop, strategy_weights, reg_w),
+            c.get("priority", STRATEGIES_META.get(c.get("strategy", ""), {}).get("priority", 50)),
+        ),
         reverse=True,
     )
     losers = puts if net > 0 else calls
@@ -305,6 +384,8 @@ def resolve_confluence(
             c2["call_votes"] = len(calls)
             c2["put_votes"] = len(puts)
             c2["confluence_score"] = round(abs(net), 2)
+            c2["agreeing_categories"] = win_cats
+            c2["regime_context"] = reg_ctx
             out.append(c2)
         return out, "OK"
 
@@ -318,6 +399,8 @@ def resolve_confluence(
     primary["put_score"] = round(put_score, 2)
     primary["agreeing_strategies"] = [c["strategy"] for c in winners]
     primary["opposing_strategies"] = [c["strategy"] for c in losers]
+    primary["agreeing_categories"] = win_cats
+    primary["regime_context"] = reg_ctx
     primary["confirmations"] = len(winners)
     if exp_mode == "DYN":
         primary["suggested_exp"] = calculate_dynamic_expiration(winners, "DYN", strategy_weights)
