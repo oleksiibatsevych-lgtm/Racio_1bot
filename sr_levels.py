@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """Каузальні локальні та глобальні рівні S/R і побудова плану входу для Радара пари."""
+import re
+
 import numpy as np
 import pandas as pd
 
@@ -380,3 +382,54 @@ def analyze_pair_sr(
             "tags": best_put["level"]["tags"],
         } if best_put else None,
     }
+
+
+_BREAKOUT_NAME_RE = re.compile(r"(?:BRK|ORB|SQZ|EXP)")
+
+
+def check_sr_live_filter(
+    sr_plan: dict | None,
+    cand: dict,
+    live_price: float | None = None,
+    veto_atr: float = 0.35,
+    boost_atr: float = 0.60,
+) -> tuple[bool, str]:
+    """
+    Живий S/R-фільтр для кандидата.
+      • Вето: CALL впритул під опором / PUT впритул над підтримкою (<= veto_atr ATR) — крім пробійних стратегій.
+      • Буст (лише примітка): вхід біля «правильного» рівня (<= boost_atr ATR).
+    Повертає (ok, note). При відсутності даних завжди (True, "").
+    """
+    if not sr_plan or not sr_plan.get("ok"):
+        return True, ""
+    atr = float(cand.get("atr") or 0.0)
+    ref = float(live_price or sr_plan.get("ref_price") or cand.get("current_price") or 0.0)
+    if not (atr > 0 and ref > 0):
+        return True, ""
+
+    regime = str(cand.get("regime") or "").upper()
+    is_breakout = regime == "BREAKOUT" or bool(_BREAKOUT_NAME_RE.search(str(cand.get("strategy") or "")))
+    supports = [l for l in (sr_plan.get("local_support"), sr_plan.get("global_support")) if l]
+    resistances = [l for l in (sr_plan.get("local_resistance"), sr_plan.get("global_resistance")) if l]
+
+    if cand.get("signal") == "CALL":
+        if not is_breakout:
+            for lvl in resistances:
+                dist = (lvl["price"] - ref) / atr
+                if -0.1 <= dist <= veto_atr:
+                    return False, f"S/R вето: CALL прямо під опором ({dist:.2f} ATR)"
+        for lvl in supports:
+            dist = abs(ref - lvl["price"]) / atr
+            if dist <= boost_atr:
+                return True, f"S/R підтримка ({dist:.2f} ATR)"
+    else:
+        if not is_breakout:
+            for lvl in supports:
+                dist = (ref - lvl["price"]) / atr
+                if -0.1 <= dist <= veto_atr:
+                    return False, f"S/R вето: PUT прямо над підтримкою ({dist:.2f} ATR)"
+        for lvl in resistances:
+            dist = abs(lvl["price"] - ref) / atr
+            if dist <= boost_atr:
+                return True, f"S/R опір ({dist:.2f} ATR)"
+    return True, ""
