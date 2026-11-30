@@ -68,12 +68,27 @@ AUTO_DISABLE_MIN_BT_GLOBAL = int(os.environ.get("AUTO_DISABLE_MIN_BT_GLOBAL", "3
 
 CONFLUENCE_MODE = os.environ.get("CONFLUENCE_MODE", "CONC").upper()
 CONFLUENCE_THRESHOLD = float(os.environ.get("CONFLUENCE_THRESHOLD", "1.0"))
+CONFLUENCE_FAMILY_CAP = float(os.environ.get("CONFLUENCE_FAMILY_CAP", "2.2"))
+CONFLUENCE_REGIME_WEIGHTING = os.environ.get("CONFLUENCE_REGIME_WEIGHTING", "true").lower() in ("1", "true", "yes")
 EXPIRY_MODE = os.environ.get("EXPIRY_MODE", "DYN").upper()
 DEFAULT_TIMEZONE = os.environ.get("DEFAULT_TIMEZONE", "Europe/Kyiv")
 
 DEFAULT_DEPOSIT = 0.0
 DEFAULT_RISK_PCT = 0.0
 MAX_ACTIVE_PER_CURRENCY = int(os.environ.get("MAX_ACTIVE_PER_CURRENCY", "2"))
+
+SR_LIVE_FILTER_ENABLED = os.environ.get("SR_LIVE_FILTER_ENABLED", "true").lower() in ("1", "true", "yes")
+SR_VETO_ATR = float(os.environ.get("SR_VETO_ATR", "0.35"))
+SR_BOOST_ATR = float(os.environ.get("SR_BOOST_ATR", "0.60"))
+
+ANTI_TILT_MAX_STREAK = int(os.environ.get("ANTI_TILT_MAX_STREAK", "4"))
+ANTI_TILT_PAUSE_MIN = int(os.environ.get("ANTI_TILT_PAUSE_MIN", "45"))
+
+META_FILTER_ENABLED = os.environ.get("META_FILTER_ENABLED", "true").lower() in ("1", "true", "yes")
+META_FILTER_MIN_TRADES = int(os.environ.get("META_FILTER_MIN_TRADES", "120"))
+META_FILTER_MIN_PROB = float(os.environ.get("META_FILTER_MIN_PROB", "0.55"))
+
+WF_EMBARGO_MIN = int(os.environ.get("WF_EMBARGO_MIN", "60"))
 
 PAIRS_MAP = {
     "EUR/USD": "OANDA:EUR_USD",
