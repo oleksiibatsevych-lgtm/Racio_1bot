@@ -778,6 +778,46 @@ def evaluate_and_apply_auto_disable(source: str = "LIVE", pair_filter: str | Non
     return events
 
 
+def get_recent_closed_signals(limit: int = 12) -> list[dict]:
+    """Останні закриті угоди (WIN/LOSS/NEUTRAL), найновіші першими — для Anti-Tilt."""
+    conn = None
+    try:
+        conn = get_connection()
+        with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute(
+                "SELECT id, ticker, primary_tf, strategy, result, created_at FROM signals "
+                "WHERE result IN ('WIN', 'LOSS', 'NEUTRAL') AND status != 'VOID' ORDER BY id DESC LIMIT %s;",
+                (int(limit),),
+            )
+            return cursor.fetchall()
+    except Exception:
+        return []
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def get_closed_signals_for_ml(limit: int = 5000) -> list[dict]:
+    """Закриті WIN/LOSS угоди у хронологічному порядку (старі першими) — навчальна вибірка Meta-ML."""
+    conn = None
+    try:
+        conn = get_connection()
+        with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute(
+                "SELECT * FROM ("
+                "SELECT id, rsi, adx, volatility_ratio, score, hour, expiration_mins, primary_tf, signal_type, divergence, result "
+                "FROM signals WHERE result IN ('WIN', 'LOSS') AND status != 'VOID' ORDER BY id DESC LIMIT %s"
+                ") t ORDER BY id ASC;",
+                (int(limit),),
+            )
+            return cursor.fetchall()
+    except Exception:
+        return []
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 def get_strategy_time_stats():
     conn = None
     try:
