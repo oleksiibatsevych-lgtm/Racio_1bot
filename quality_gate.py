@@ -8,7 +8,7 @@ import math
 import threading
 import time
 
-from config import MAX_ACTIVE_PER_CURRENCY
+from config import ANTI_TILT_MAX_STREAK, ANTI_TILT_PAUSE_MIN, MAX_ACTIVE_PER_CURRENCY
 
 logger = logging.getLogger(__name__)
 
@@ -164,3 +164,63 @@ class SegmentFilter:
         if self._is_bad(hw, ht, be):
             return False, f"Година {hour_utc:02d}:00 UTC програшна ({hw}/{ht})"
         return True, "OK"
+
+
+class AntiTiltGuard:
+    """
+    Захист від «тілту»: після N збитків поспіль автоскан ставиться на паузу.
+    Спрацьовує один раз на кожну нову серію (за id останньої угоди), тому після
+    паузи бот не блокується повторно через ту саму серію збитків.
+    """
+
+    def __init__(self, max_loss_streak: int = ANTI_TILT_MAX_STREAK, pause_minutes: int = ANTI_TILT_PAUSE_MIN):
+        self.max_loss_streak = max(2, int(max_loss_streak))
+        self.pause_sec = max(5, int(pause_minutes)) * 60
+        self._paused_until = 0.0
+        self._last_trigger_sig_id = 0
+        self._lock = threading.Lock()
+
+    def reset(self):
+        with self._lock:
+            self._paused_until = 0.0
+            self._last_trigger_sig_id = 0
+
+    def check(self, get_recent_closed, now_ts: float = None) -> tuple:
+        """get_recent_closed(limit) -> список dict {id, result}, найновіші першими."""
+        now_ts = now_ts or time.time()
+        with self._lock:
+            if self._paused_until > now_ts:
+                mins = max(1, int((self._paused_until - now_ts) // 60) + 1)
+                return False, f"Anti-Tilt пауза ({mins} хв після серії збитків)"
+            try:
+                rows = list(get_recent_closed(max(10, self.max_loss_streak + 2)) or [])
+            except Exception as e:
+                logger.warning(f"AntiTilt: не вдалося прочитати угоди: {e}")
+                return True, "OK"
+            if not rows:
+                return True, "OK"
+
+            streak = 0
+            latest_id = int(rows[0].get("id") or 0)
+            for r in rows:
+                if r.get("result") == "LOSS":
+                    streak += 1
+                else:
+                    break
+
+            if streak >= self.max_loss_streak and latest_id > self._last_trigger_sig_id:
+                self._last_trigger_sig_id = latest_id
+                self._paused_until = now_ts + self.pause_sec
+                mins = max(1, round(self.pause_sec / 60))
+                return False, f"Anti-Tilt: {streak} збитків поспіль → пауза {mins} хв"
+        return True, "OK"
+
+    def status(self, now_ts: float = None) -> dict:
+        now_ts = now_ts or time.time()
+        with self._lock:
+            paused = self._paused_until > now_ts
+            return {
+                "paused": paused,
+                "mins_left": max(1, int((self._paused_until - now_ts) // 60) + 1) if paused else 0,
+                "max_streak": self.max_loss_streak,
+            }
