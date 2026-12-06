@@ -18,6 +18,7 @@ from trading_sessions import LONDON, NEW_YORK, is_killzone, session_allowed, ses
 logger = logging.getLogger(__name__)
 
 BASE_STRATEGY_CATEGORIES = {
+    "CORE": "🎯 Ядро: MR + Pullback",
     "REV": "↩️ Базові REV (5m)",
     "MEAN": "🧲 Mean Reversion і Канали",
     "TREND": "📈 Trend & MTF Pullback",
@@ -47,6 +48,11 @@ EXPIRY_MODES = {
 }
 
 BASE_STRATEGIES_META = {
+    # --- CORE (4) ---
+    "CORE_MR_5M": {"title": "Core MeanRev 5m", "category": "CORE", "tf": "5m", "tf_min": 5, "exp": 10, "htf": 15, "regime": "RANGE", "priority": 96, "weight": 1.35},
+    "CORE_MR_15M": {"title": "Core MeanRev 15m", "category": "CORE", "tf": "15m", "tf_min": 15, "exp": 15, "htf": 60, "regime": "RANGE", "priority": 97, "weight": 1.40},
+    "CORE_PB_5M": {"title": "Core Pullback 5m", "category": "CORE", "tf": "5m", "tf_min": 5, "exp": 15, "htf": 15, "regime": "TREND", "priority": 96, "weight": 1.35},
+    "CORE_PB_15M": {"title": "Core Pullback 15m", "category": "CORE", "tf": "15m", "tf_min": 15, "exp": 30, "htf": 60, "regime": "TREND", "priority": 97, "weight": 1.40},
     # --- REV (3) ---
     "REV_RSI14": {"title": "REV RSI14", "category": "REV", "tf": "5m", "tf_min": 5, "exp": 60, "htf": None, "regime": "ANY", "priority": 100, "weight": 1.40},
     "REV_BB3": {"title": "REV BB3", "category": "REV", "tf": "5m", "tf_min": 5, "exp": 60, "htf": None, "regime": "ANY", "priority": 99, "weight": 1.35},
@@ -926,7 +932,28 @@ def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | No
     htf_trend = htf_ctx["trend"] if htf_ctx is not None else np.zeros(n, dtype=np.int8)
     htf_rsi = htf_ctx["rsi"] if htf_ctx is not None else np.full(n, 50.0)
 
-    if strategy_key in EXTENDED_META:
+    if strategy_key in ("CORE_MR_5M", "CORE_MR_15M"):
+        rng = np.maximum(h - l, 1e-12)
+        lw = np.minimum(o, c) - l
+        uw = h - np.maximum(o, c)
+        z20 = (c - sma20) / (std20 + 1e-12)
+        bb_up22 = sma20 + 2.2 * std20
+        bb_lo22 = sma20 - 2.2 * std20
+        calm_htf = (htf_rsi > 35.0) & (htf_rsi < 65.0)
+        flat_ok = (chop >= 52.0) & (adx <= 22.0) & (vol_ratio >= 0.50) & (vol_ratio <= 1.60)
+        bull_rev = (c > o) | (lw >= 0.45 * rng)
+        bear_rev = (c < o) | (uw >= 0.45 * rng)
+        raw = _sig_array(
+            flat_ok & calm_htf & (c < bb_lo22) & (z20 < -2.0) & (rsi14 < 32.0) & bull_rev,
+            flat_ok & calm_htf & (c > bb_up22) & (z20 > 2.0) & (rsi14 > 68.0) & bear_rev,
+        )
+    elif strategy_key in ("CORE_PB_5M", "CORE_PB_15M"):
+        trend_ok = (chop <= 48.0) & (adx >= 23.0) & (vol_ratio >= 0.50) & (vol_ratio <= 2.50)
+        raw = _sig_array(
+            trend_ok & (htf_trend == 1) & (c > ind["ema50"]) & (l <= ind["ema21"] + 0.25 * atr14) & (rsi7 < 42.0) & (c > o) & (c > ind["ema8"]),
+            trend_ok & (htf_trend == -1) & (c < ind["ema50"]) & (h >= ind["ema21"] - 0.25 * atr14) & (rsi7 > 58.0) & (c < o) & (c < ind["ema8"]),
+        )
+    elif strategy_key in EXTENDED_META:
         raw = eval_extended_strategy(df, strategy_key, ind, htf_trend)
     elif strategy_key in ("CRSI_5M", "CRSI_1M"):
         raw = _sig_array((ind["crsi"] < 10.0) & (c > o), (ind["crsi"] > 90.0) & (c < o))
@@ -1064,7 +1091,7 @@ def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | No
     reg_type = STRATEGIES_META.get(strategy_key, {}).get("regime", "ANY")
     liq_ok = (~np.isnan(vol_ratio)) & (vol_ratio >= 0.40) & (vol_ratio <= 3.20)
     if reg_type == "RANGE":
-        reg_ok = liq_ok & (chop >= 45.0) & (adx <= 28.0)
+        reg_ok = liq_ok & (chop >= 50.0) & (adx <= 24.0)
     elif reg_type == "TREND":
         reg_ok = liq_ok & (chop <= 50.0) & (adx >= 18.0)
     elif reg_type == "BREAKOUT":
@@ -1100,7 +1127,7 @@ def generate_all_candidates(pair_name: str, frames: dict[str, pd.DataFrame], now
     candidates = []
 
     if any(status.get(k, True) for k in rev.PRESETS if k in STRATEGIES_META):
-        for rc in rev.generate_candidates(pair_name, {"5m": frames.get("5m")}, now_ts, status, pair_enabled=pair_enabled):
+        for rc in rev.generate_candidates(pair_name, {"5m": frames.get("5m")}, now_ts, status, pair_enabled=pair_enabled, collect_all=True):
             if rc["strategy"] not in STRATEGIES_META:
                 continue
             meta = STRATEGIES_META[rc["strategy"]]
@@ -1160,6 +1187,14 @@ def generate_all_candidates(pair_name: str, frames: dict[str, pd.DataFrame], now
         adx_val = float(ind["adx"][-1]) if not np.isnan(ind["adx"][-1]) else 20.0
         vr_val = float(ind["vol_ratio"][-1]) if not np.isnan(ind["vol_ratio"][-1]) else 1.0
         exp = int(meta["exp"])
+        if strategy_key == "CORE_MR_5M":
+            exp = 5 if vr_val >= 1.15 else (15 if vr_val <= 0.80 else 10)
+        elif strategy_key == "CORE_MR_15M":
+            exp = 15 if vr_val >= 1.10 else 30
+        elif strategy_key == "CORE_PB_5M":
+            exp = 10 if vr_val >= 1.15 else 15
+        elif strategy_key == "CORE_PB_15M":
+            exp = 30 if vr_val >= 1.10 else 45
 
         candidates.append({
             "pair": pair_name, "tf": tf_name, "tf_minutes": tf_min, "strategy": strategy_key,
@@ -1216,4 +1251,91 @@ def diagnose_pair_market(pair_name: str, frames: dict[str, pd.DataFrame], now, s
         "pair": pair_name, "session": sess, "price": price, "chop": chop, "adx": adx, "rsi14": rsi14, "vol_ratio": vol_ratio,
         "trend_15m": _trend_label(frames.get("15m")), "trend_60m": _trend_label(frames.get("60m")),
         "checked": checked, "off_global": off_global, "off_pair": off_pair, "off_session": off_session, "muted": muted,
+    }
+
+
+def preview_pair_signals(pair_name: str, frames: dict[str, pd.DataFrame], now, strategies_status: dict | None = None, pair_enabled=None) -> dict:
+    """Швидкий знімок для Радара: хто голосує на останній закритій свічці та наскільки близько осцилятори до зони входу."""
+    now_ts = pd.Timestamp(now)
+    if now_ts.tzinfo is not None:
+        now_ts = now_ts.tz_convert("UTC").tz_localize(None)
+    status = strategies_status if strategies_status is not None else {}
+    use_session = bool(status.get("session_filter", False))
+    use_regime = bool(status.get("regime_filter", True))
+
+    closed_by_tf, ind_by_tf, htf_cache = {}, {}, {}
+    for tf_name, tf_min in (("1m", 1), ("3m", 3), ("5m", 5), ("15m", 15), ("60m", 60)):
+        raw_df = _normalize_frame(frames.get(tf_name))
+        if not raw_df.empty:
+            closed = raw_df.loc[raw_df.index + pd.Timedelta(minutes=tf_min) <= now_ts]
+            if not closed.empty:
+                closed_by_tf[tf_name] = closed
+
+    call_strats, put_strats = [], []
+    if any(status.get(k, True) for k in rev.PRESETS if k in STRATEGIES_META) and "5m" in closed_by_tf:
+        df5 = closed_by_tf["5m"]
+        if len(df5) >= 201:
+            ind_rev = rev.calculate_indicators(df5)
+            last_r = ind_rev.iloc[-1]
+            bar_end = df5.index[-1] + pd.Timedelta(minutes=5)
+            chop_v = float(last_r["chop"]) if pd.notna(last_r.get("chop")) else 50.0
+            adx_v = float(last_r["adx"]) if pd.notna(last_r.get("adx")) else 20.0
+            reg_ok = (not use_regime) or (chop_v >= 50.0 and adx_v <= 24.0)
+            if reg_ok:
+                for sk in rev.PRESETS:
+                    if sk not in STRATEGIES_META or not status.get(sk, True) or not last_r[sk]:
+                        continue
+                    if use_session and not session_allowed(sk, bar_end):
+                        continue
+                    if pair_enabled is not None and not pair_enabled(pair_name, sk):
+                        continue
+                    (call_strats if last_r[sk] > 0 else put_strats).append(sk)
+
+    for strategy_key, meta in list(STRATEGIES_META.items()):
+        if strategy_key in rev.PRESETS or not status.get(strategy_key, False):
+            continue
+        tf_name, tf_min = meta["tf"], meta["tf_min"]
+        closed = closed_by_tf.get(tf_name)
+        min_bars = 201 if (tf_min == 5 or strategy_key.startswith("PSAR_EMA")) else 120
+        if closed is None or len(closed) < min_bars:
+            continue
+        bar_end = closed.index[-1] + pd.Timedelta(minutes=tf_min)
+        if use_session and not session_allowed(strategy_key, bar_end):
+            continue
+        if pair_enabled is not None and not pair_enabled(pair_name, strategy_key):
+            continue
+        if tf_name not in ind_by_tf:
+            ind_by_tf[tf_name] = compute_base_indicators(closed)
+        ind = ind_by_tf[tf_name]
+        htf_min = meta.get("htf")
+        htf_ctx = None
+        if htf_min:
+            htf_key = (tf_name, htf_min)
+            if htf_key not in htf_cache:
+                htf_cache[htf_key] = htf_alignment(closed, closed_by_tf.get(f"{htf_min}m"), tf_min, htf_min)
+            htf_ctx = htf_cache[htf_key]
+        sig_series = evaluate_strategy_series(closed, strategy_key, ind=ind, htf_ctx=htf_ctx, regime_filter=use_regime)
+        sv = int(sig_series[-1]) if len(sig_series) else 0
+        if sv > 0:
+            call_strats.append(strategy_key)
+        elif sv < 0:
+            put_strats.append(strategy_key)
+
+    near_notes = []
+    if "5m" in ind_by_tf or "5m" in closed_by_tf:
+        ind5 = ind_by_tf.get("5m") or compute_base_indicators(closed_by_tf["5m"])
+        r7 = float(ind5["rsi7"][-1]) if not np.isnan(ind5["rsi7"][-1]) else 50.0
+        r14 = float(ind5["rsi14"][-1]) if not np.isnan(ind5["rsi14"][-1]) else 50.0
+        z30 = float(ind5["z30"][-1]) if not np.isnan(ind5["z30"][-1]) else 0.0
+        if r7 <= 22.0 or r14 <= 28.0:
+            near_notes.append(f"Перепроданість (RSI7={r7:.0f}, RSI14={r14:.0f})")
+        elif r7 >= 78.0 or r14 >= 72.0:
+            near_notes.append(f"Перекупленість (RSI7={r7:.0f}, RSI14={r14:.0f})")
+        if abs(z30) >= 1.8:
+            near_notes.append(f"Z-Score={z30:+.1f}")
+
+    return {
+        "call_strats": call_strats,
+        "put_strats": put_strats,
+        "near_notes": near_notes,
     }
