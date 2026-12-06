@@ -55,22 +55,25 @@ FINNHUB_CONNECT_DELAY_SEC = float(os.environ.get("FINNHUB_CONNECT_DELAY_SEC", "4
 BIQUOTE_ENABLED = os.environ.get("BIQUOTE_ENABLED", "true").lower() in ("1", "true", "yes")
 DUKASCOPY_ENABLED = os.environ.get("DUKASCOPY_ENABLED", "true").lower() in ("1", "true", "yes")
 
-PRUNE_WR_THRESHOLD = float(os.environ.get("PRUNE_WR_THRESHOLD", "0.45"))
+PRUNE_WR_THRESHOLD = float(os.environ.get("PRUNE_WR_THRESHOLD", "0.48"))
 PRUNE_MIN_TRADES = int(os.environ.get("PRUNE_MIN_TRADES", "20"))
 LAB_SOURCE = os.environ.get("LAB_SOURCE", "dukascopy").lower()
 LAB_DAYS = int(os.environ.get("LAB_DAYS", "90"))
 
-AUTO_DISABLE_WR_THRESHOLD = float(os.environ.get("AUTO_DISABLE_WR_THRESHOLD", "0.52"))
+# Збалансований режим: поріг авто-вимкнення вищий за точку беззбитковості (54.1% при 85%)
+AUTO_DISABLE_WR_THRESHOLD = float(os.environ.get("AUTO_DISABLE_WR_THRESHOLD", "0.55"))
 AUTO_DISABLE_MIN_LIVE_PAIR = int(os.environ.get("AUTO_DISABLE_MIN_LIVE_PAIR", "8"))
 AUTO_DISABLE_MIN_LIVE_GLOBAL = int(os.environ.get("AUTO_DISABLE_MIN_LIVE_GLOBAL", "15"))
 AUTO_DISABLE_MIN_BT_PAIR = int(os.environ.get("AUTO_DISABLE_MIN_BT_PAIR", "15"))
 AUTO_DISABLE_MIN_BT_GLOBAL = int(os.environ.get("AUTO_DISABLE_MIN_BT_GLOBAL", "30"))
 
+# Збалансована конфлюентність: мінімум 2.0 (потрібне підтвердження, а не 1 стратегія)
 CONFLUENCE_MODE = os.environ.get("CONFLUENCE_MODE", "CONC").upper()
-CONFLUENCE_THRESHOLD = float(os.environ.get("CONFLUENCE_THRESHOLD", "1.0"))
+CONFLUENCE_THRESHOLD = float(os.environ.get("CONFLUENCE_THRESHOLD", "2.0"))
 CONFLUENCE_FAMILY_CAP = float(os.environ.get("CONFLUENCE_FAMILY_CAP", "2.2"))
 CONFLUENCE_REGIME_WEIGHTING = os.environ.get("CONFLUENCE_REGIME_WEIGHTING", "true").lower() in ("1", "true", "yes")
-EXPIRY_MODE = os.environ.get("EXPIRY_MODE", "DYN").upper()
+# Фіксована експірація збігається з бектестом у Lab
+EXPIRY_MODE = os.environ.get("EXPIRY_MODE", "FIX").upper()
 DEFAULT_TIMEZONE = os.environ.get("DEFAULT_TIMEZONE", "Europe/Kyiv")
 
 DEFAULT_DEPOSIT = 0.0
@@ -78,15 +81,21 @@ DEFAULT_RISK_PCT = 0.0
 MAX_ACTIVE_PER_CURRENCY = int(os.environ.get("MAX_ACTIVE_PER_CURRENCY", "2"))
 
 SR_LIVE_FILTER_ENABLED = os.environ.get("SR_LIVE_FILTER_ENABLED", "true").lower() in ("1", "true", "yes")
+SR_REQUIRE_NEAR = os.environ.get("SR_REQUIRE_NEAR", "false").lower() in ("1", "true", "yes")
 SR_VETO_ATR = float(os.environ.get("SR_VETO_ATR", "0.35"))
 SR_BOOST_ATR = float(os.environ.get("SR_BOOST_ATR", "0.60"))
+
+# Поріг впевненості картки для автоскану (0 = без фільтру, 62 = ДОБРА, 76 = ВИСОКА)
+MIN_CONFIDENCE_PCT = int(os.environ.get("MIN_CONFIDENCE_PCT", "62"))
+MAX_FAVORABLE_SLIP_ATR = float(os.environ.get("MAX_FAVORABLE_SLIP_ATR", "0.30"))
 
 ANTI_TILT_MAX_STREAK = int(os.environ.get("ANTI_TILT_MAX_STREAK", "4"))
 ANTI_TILT_PAUSE_MIN = int(os.environ.get("ANTI_TILT_PAUSE_MIN", "45"))
 
+# Meta-ML із порогом 0.56 (активується лише якщо OOS кращий за baseline і breakeven)
 META_FILTER_ENABLED = os.environ.get("META_FILTER_ENABLED", "true").lower() in ("1", "true", "yes")
 META_FILTER_MIN_TRADES = int(os.environ.get("META_FILTER_MIN_TRADES", "120"))
-META_FILTER_MIN_PROB = float(os.environ.get("META_FILTER_MIN_PROB", "0.55"))
+META_FILTER_MIN_PROB = float(os.environ.get("META_FILTER_MIN_PROB", "0.56"))
 
 WF_EMBARGO_MIN = int(os.environ.get("WF_EMBARGO_MIN", "60"))
 
