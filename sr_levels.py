@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Каузальні локальні та глобальні рівні S/R і побудова плану входу для Радара пари."""
+"""Каузальні локальні та глобальні рівні S/R, запас ходу, свіжість рівнів і побудова плану входу для Радара пари."""
 import re
 
 import numpy as np
@@ -79,6 +79,20 @@ def _calc_vol_ratio(df: pd.DataFrame) -> float:
     return float(max(0.4, min(2.5, cur / med)))
 
 
+def _htf_trend_dir(df: pd.DataFrame) -> str:
+    if df is None or len(df) < 55:
+        return "FLAT"
+    cl = df["close"].astype(float)
+    e21 = float(cl.ewm(span=21, adjust=False).mean().iloc[-1])
+    e50 = float(cl.ewm(span=50, adjust=False).mean().iloc[-1])
+    last_c = float(cl.iloc[-1])
+    if e21 > e50 and last_c > e50:
+        return "UP"
+    if e21 < e50 and last_c < e50:
+        return "DOWN"
+    return "FLAT"
+
+
 def _causal_swings(df: pd.DataFrame, left: int = 3, right: int = 3, weight: float = 1.0, tag: str = "Swing") -> list[dict]:
     if df is None or len(df) < left + right + 5:
         return []
@@ -97,7 +111,22 @@ def _causal_swings(df: pd.DataFrame, left: int = 3, right: int = 3, weight: floa
     return levels
 
 
-def _cluster_levels(raw_levels: list[dict], tolerance: float, ref_price: float) -> tuple[list[dict], list[dict]]:
+def _count_body_cuts(df_recent: pd.DataFrame, price: float) -> int:
+    if df_recent is None or df_recent.empty:
+        return 0
+    opens = df_recent["open"].to_numpy(dtype=float)
+    closes = df_recent["close"].to_numpy(dtype=float)
+    lo_b = np.minimum(opens, closes)
+    hi_b = np.maximum(opens, closes)
+    return int(np.sum((lo_b < price) & (price < hi_b)))
+
+
+def _cluster_levels(
+    raw_levels: list[dict],
+    tolerance: float,
+    ref_price: float,
+    df_recent: pd.DataFrame | None = None,
+) -> tuple[list[dict], list[dict]]:
     if not raw_levels or tolerance <= 0:
         return [], []
     ordered = sorted(raw_levels, key=lambda x: x["price"])
@@ -117,11 +146,16 @@ def _cluster_levels(raw_levels: list[dict], tolerance: float, ref_price: float) 
         tot_w = sum(x["weight"] for x in grp)
         price = sum(x["price"] * x["weight"] for x in grp) / tot_w
         tags = sorted({x["tag"] for x in grp})
+        strength = tot_w + 0.35 * (len(grp) - 1)
+        cuts = _count_body_cuts(df_recent, price) if df_recent is not None else 0
+        if cuts >= 3:
+            strength *= 0.45
         entry = {
             "price": float(price),
-            "strength": round(tot_w + 0.35 * (len(grp) - 1), 2),
+            "strength": round(strength, 2),
             "touches": len(grp),
             "tags": tags,
+            "cuts": cuts,
         }
         if price < ref_price:
             supports.append(entry)
@@ -246,6 +280,7 @@ def analyze_pair_sr(
     atr_60m = _calc_atr(d60, 14) if not d60.empty else atr_5m * 3.2
     vol_ratio = _calc_vol_ratio(d5)
     chop_5m, adx_5m = _calc_chop_adx(d5, 14)
+    recent_m5 = d5.tail(30)
 
     local_raw = []
     local_raw.extend(_causal_swings(d5.tail(220), left=3, right=3, weight=1.0, tag="M5"))
@@ -257,7 +292,7 @@ def analyze_pair_sr(
         if item["tag"] in ("Pivot", "S1", "R1"):
             local_raw.append(item)
 
-    loc_sup, loc_res = _cluster_levels(local_raw, max(atr_5m * 0.45, 1e-6), ref_price)
+    loc_sup, loc_res = _cluster_levels(local_raw, max(atr_5m * 0.45, 1e-6), ref_price, df_recent=recent_m5)
 
     global_raw = []
     if not d60.empty:
@@ -272,12 +307,21 @@ def analyze_pair_sr(
             global_raw.append(item)
     global_raw.extend(_round_psych_levels(ref_price, is_jpy, atr_60m))
 
-    glob_sup, glob_res = _cluster_levels(global_raw, max(atr_60m * 0.40, atr_15m * 0.65, 1e-6), ref_price)
+    glob_sup, glob_res = _cluster_levels(global_raw, max(atr_60m * 0.40, atr_15m * 0.65, 1e-6), ref_price, df_recent=recent_m5)
 
     best_loc_s = loc_sup[0] if loc_sup else None
     best_loc_r = loc_res[0] if loc_res else None
     best_glob_s = glob_sup[0] if glob_sup else None
     best_glob_r = glob_res[0] if glob_res else None
+
+    all_sups = [l for l in (best_loc_s, best_glob_s) if l]
+    all_ress = [l for l in (best_loc_r, best_glob_r) if l]
+    nearest_sup = min(all_sups, key=lambda l: abs(ref_price - l["price"])) if all_sups else None
+    nearest_res = min(all_ress, key=lambda l: abs(l["price"] - ref_price)) if all_ress else None
+
+    trend_15m = _htf_trend_dir(d15)
+    trend_60m = _htf_trend_dir(d60)
+    htf_aligned_dir = trend_60m if (trend_15m == trend_60m and trend_60m in ("UP", "DOWN")) else "FLAT"
 
     candidates = []
     for scope, lvl, side in [
@@ -290,8 +334,17 @@ def analyze_pair_sr(
             continue
         dist = abs(ref_price - lvl["price"])
         dist_atr = dist / max(atr_5m, 1e-9)
+        opp_lvl = nearest_res if side == "CALL" else nearest_sup
+        room_atr = abs(opp_lvl["price"] - ref_price) / max(atr_5m, 1e-9) if opp_lvl else 3.0
+
         scope_bonus = 1.35 if scope == "GLOBAL" else 1.0
-        score = (lvl["strength"] * scope_bonus) / (0.65 + dist_atr)
+        room_mult = 0.55 if room_atr < 1.2 else 1.0
+        htf_mult = 1.0
+        if scope == "LOCAL" and htf_aligned_dir != "FLAT":
+            if (htf_aligned_dir == "UP" and side == "PUT") or (htf_aligned_dir == "DOWN" and side == "CALL"):
+                htf_mult = 0.60
+
+        score = (lvl["strength"] * scope_bonus * room_mult * htf_mult) / (0.65 + dist_atr)
         candidates.append({
             "scope": scope,
             "level": lvl,
@@ -299,13 +352,14 @@ def analyze_pair_sr(
             "dist": dist,
             "dist_atr": dist_atr,
             "dist_pts": dist * pt_mult,
+            "room_atr": round(room_atr, 2),
             "score": score,
         })
 
     candidates.sort(key=lambda c: c["score"], reverse=True)
 
     is_strong_trend = (adx_5m is not None and adx_5m >= 26.0) and (chop_5m is not None and chop_5m < 44.0)
-    trend_dir = "UP" if (len(d15) >= 25 and d15["close"].iloc[-1] > d15["close"].ewm(span=21).mean().iloc[-1]) else "DOWN"
+    trend_dir = "UP" if trend_15m == "UP" else ("DOWN" if trend_15m == "DOWN" else "FLAT")
 
     def _entry_for(lvl_price: float, side: str, scope: str) -> float:
         buf = (0.15 if scope == "GLOBAL" else 0.12) * atr_5m
@@ -321,6 +375,8 @@ def analyze_pair_sr(
     rec_price = None
     rec_exp = 10
     rec_scope = "LOCAL"
+    readiness = "WAIT"
+    room_atr_val = chosen["room_atr"] if chosen else None
     setup_desc = "Недостатньо рівнів для розрахунку"
 
     if chosen is not None:
@@ -328,6 +384,7 @@ def analyze_pair_sr(
         rec_exp = _suggest_expiry(rec_scope, vol_ratio)
         lvl_p = chosen["level"]["price"]
         tags_txt = "/".join(chosen["level"]["tags"][:2])
+        room_atr_val = chosen["room_atr"]
 
         if (
             is_strong_trend
@@ -337,18 +394,47 @@ def analyze_pair_sr(
         ):
             action_dir = "CALL" if trend_dir == "UP" else "PUT"
             rec_price = round(float(lvl_p), 3 if is_jpy else 5)
+            readiness = "GO" if chosen["dist_atr"] <= 0.6 else "NEAR"
             setup_desc = f"Пробій і ретест локального рівня ({tags_txt}) за трендом"
         else:
             rec_price = _entry_for(lvl_p, chosen["side"], rec_scope)
-            if chosen["dist_atr"] <= 1.6:
+            is_counter_htf = (
+                rec_scope == "LOCAL"
+                and htf_aligned_dir != "FLAT"
+                and ((htf_aligned_dir == "UP" and chosen["side"] == "PUT") or (htf_aligned_dir == "DOWN" and chosen["side"] == "CALL"))
+            )
+            if room_atr_val < 1.2:
+                action_dir = "WAIT"
+                readiness = "WAIT"
+                setup_desc = f"Тісний канал: до протилежної стіни лише {room_atr_val:.1f} ATR"
+            elif is_counter_htf:
+                action_dir = "WAIT"
+                readiness = "WAIT"
+                setup_desc = f"Увага: локальний {chosen['side']} проти тренду 15m/60m ({htf_aligned_dir})"
+            elif chosen["dist_atr"] <= 0.65:
                 action_dir = chosen["side"]
+                readiness = "GO"
                 scope_ua = "глобального" if rec_scope == "GLOBAL" else "локального"
                 side_ua = "підтримки" if chosen["side"] == "CALL" else "опору"
                 setup_desc = f"Відбій від {scope_ua} рівня {side_ua} ({tags_txt})"
+            elif chosen["dist_atr"] <= 1.4:
+                action_dir = chosen["side"]
+                readiness = "NEAR"
+                scope_ua = "глобального" if rec_scope == "GLOBAL" else "локального"
+                side_ua = "підтримки" if chosen["side"] == "CALL" else "опору"
+                setup_desc = f"Підхід до {scope_ua} рівня {side_ua} ({tags_txt}, {chosen['dist_atr']:.1f} ATR)"
             else:
                 action_dir = "WAIT"
+                readiness = "WAIT"
                 scope_ua = "глобального" if rec_scope == "GLOBAL" else "локального"
                 setup_desc = f"Ціна посередині каналу ({chosen['dist_pts']:.0f} пт до {scope_ua} {tags_txt}) — чекайте рівень"
+
+    channel_pos_pct = None
+    if nearest_sup and nearest_res and nearest_res["price"] > nearest_sup["price"]:
+        channel_pos_pct = round(
+            max(0.0, min(100.0, 100.0 * (ref_price - nearest_sup["price"]) / (nearest_res["price"] - nearest_sup["price"]))),
+            1,
+        )
 
     best_call = next((c for c in candidates if c["side"] == "CALL"), None)
     best_put = next((c for c in candidates if c["side"] == "PUT"), None)
@@ -358,28 +444,38 @@ def analyze_pair_sr(
         "pair": clean_pair,
         "is_jpy": is_jpy,
         "ref_price": ref_price,
+        "atr_5m": atr_5m,
         "atr_5m_pts": round(atr_5m * pt_mult, 1),
         "vol_ratio": vol_ratio,
         "local_support": best_loc_s,
         "local_resistance": best_loc_r,
         "global_support": best_glob_s,
         "global_resistance": best_glob_r,
+        "nearest_support": nearest_sup,
+        "nearest_resistance": nearest_res,
+        "channel_pos_pct": channel_pos_pct,
+        "room_atr": room_atr_val,
+        "readiness": readiness,
+        "htf_trend": htf_aligned_dir,
         "recommended_direction": action_dir,
         "recommended_price": rec_price,
         "recommended_exp": rec_exp,
         "recommended_scope": rec_scope,
         "setup_desc": setup_desc,
+        "best_dist_atr": round(chosen["dist_atr"], 2) if chosen else None,
         "call_target": {
             "price": _entry_for(best_call["level"]["price"], "CALL", best_call["scope"]),
             "exp": _suggest_expiry(best_call["scope"], vol_ratio),
             "scope": best_call["scope"],
             "tags": best_call["level"]["tags"],
+            "dist_atr": round(best_call["dist_atr"], 2),
         } if best_call else None,
         "put_target": {
             "price": _entry_for(best_put["level"]["price"], "PUT", best_put["scope"]),
             "exp": _suggest_expiry(best_put["scope"], vol_ratio),
             "scope": best_put["scope"],
             "tags": best_put["level"]["tags"],
+            "dist_atr": round(best_put["dist_atr"], 2),
         } if best_put else None,
     }
 
@@ -393,12 +489,12 @@ def check_sr_live_filter(
     live_price: float | None = None,
     veto_atr: float = 0.35,
     boost_atr: float = 0.60,
+    require_near: bool = False,
 ) -> tuple[bool, str]:
     """
     Живий S/R-фільтр для кандидата.
       • Вето: CALL впритул під опором / PUT впритул над підтримкою (<= veto_atr ATR) — крім пробійних стратегій.
-      • Буст (лише примітка): вхід біля «правильного» рівня (<= boost_atr ATR).
-    Повертає (ok, note). При відсутності даних завжди (True, "").
+      • Якщо require_near=True (режим S/R-магніт): вимагає опори на правильний рівень у межах boost_atr ATR.
     """
     if not sr_plan or not sr_plan.get("ok"):
         return True, ""
@@ -422,6 +518,8 @@ def check_sr_live_filter(
             dist = abs(ref - lvl["price"]) / atr
             if dist <= boost_atr:
                 return True, f"S/R підтримка ({dist:.2f} ATR)"
+        if require_near and not is_breakout:
+            return False, f"S/R магніт: немає підтримки поруч (>{boost_atr:.2f} ATR)"
     else:
         if not is_breakout:
             for lvl in supports:
@@ -432,4 +530,6 @@ def check_sr_live_filter(
             dist = abs(lvl["price"] - ref) / atr
             if dist <= boost_atr:
                 return True, f"S/R опір ({dist:.2f} ATR)"
+        if require_near and not is_breakout:
+            return False, f"S/R магніт: немає опору поруч (>{boost_atr:.2f} ATR)"
     return True, ""
