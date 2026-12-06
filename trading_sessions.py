@@ -25,6 +25,10 @@ ALL_EXCEPT_DEAD = {"London", "Overlap", "NY", "Other"}
 ANY_SESSION = {"London", "Overlap", "NY", "Asia", "Other"}
 
 STRATEGY_SESSIONS = {
+    "CORE_MR_5M": ALL_EXCEPT_DEAD,
+    "CORE_MR_15M": ALL_EXCEPT_DEAD,
+    "CORE_PB_5M": ACTIVE_FLOW,
+    "CORE_PB_15M": ACTIVE_FLOW,
     "CRSI_5M": ALL_EXCEPT_DEAD,
     "CRSI_1M": ACTIVE_FLOW,
     "VALUE_CH_5M": ALL_EXCEPT_DEAD,
