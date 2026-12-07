@@ -1,3 +1,4 @@
+```python
 # -*- coding: utf-8 -*-
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -25,6 +26,14 @@ ALL_EXCEPT_DEAD = {"London", "Overlap", "NY", "Other"}
 ANY_SESSION = {"London", "Overlap", "NY", "Asia", "Other"}
 
 STRATEGY_SESSIONS = {
+    "KC_RSI_5M": ALL_EXCEPT_DEAD,
+    "STOCH_X_5M": ALL_EXCEPT_DEAD,
+    "STOCH_EMA_SR_5M": ACTIVE_FLOW,
+    "ALLIGATOR_5M": ACTIVE_FLOW,
+    "ALLIGATOR_15M": ACTIVE_FLOW,
+    "LW_SNIPER_5M": ACTIVE_FLOW,
+    "LW_SNIPER_15M": ACTIVE_FLOW,
+    "MA_STOCH_5M": ACTIVE_FLOW,
     "CORE_MR_5M": ALL_EXCEPT_DEAD,
     "CORE_MR_15M": ALL_EXCEPT_DEAD,
     "CORE_PB_5M": ACTIVE_FLOW,
@@ -148,3 +157,4 @@ def period_start(period, now):
     if period == "all":
         return None
     raise ValueError("Unknown statistics period")
+```
