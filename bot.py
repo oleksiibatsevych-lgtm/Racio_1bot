@@ -1,3 +1,4 @@
+```python
 # -*- coding: utf-8 -*-
 import csv
 import html
@@ -761,7 +762,7 @@ def _filter_unmuted(candidates):
 def analyze_single_pair(chat_id, pair_name, ticker_finnhub, auto_mode=False, status_msg_id=None):
     try:
         rt = _get_runtime_settings()
-        if strategies_status.get("news_filter", True) and is_high_impact_news_time(pair_name, blackout_mins=rt["news_blackout_mins"])[0]:
+        if is_high_impact_news_time(pair_name, blackout_mins=rt["news_blackout_mins"])[0]:
             return False
         yahoo = normalize_yahoo_ticker(ticker_finnhub, pair_name)
         df_5m = fetch_5m(ticker_finnhub, yahoo)
@@ -780,10 +781,9 @@ def analyze_single_pair(chat_id, pair_name, ticker_finnhub, auto_mode=False, sta
 def analyze_single_pair_report(chat_id, pair_name, ticker_finnhub):
     try:
         rt = _get_runtime_settings()
-        if strategies_status.get("news_filter", True):
-            bad_news, reason = is_high_impact_news_time(pair_name, blackout_mins=rt["news_blackout_mins"])
-            if bad_news:
-                return f"📰 <b>{html.escape(pair_name)}</b>: сканування призупинено\nПричина: {html.escape(reason)}"
+        bad_news, reason = is_high_impact_news_time(pair_name, blackout_mins=rt["news_blackout_mins"])
+        if bad_news:
+            return f"📰 <b>{html.escape(pair_name)}</b>: сканування призупинено\nПричина: {html.escape(reason)}"
         yahoo = normalize_yahoo_ticker(ticker_finnhub, pair_name)
         df_5m = fetch_5m(ticker_finnhub, yahoo)
         frames = build_mtf_frames(ticker_finnhub, yahoo, df_5m)
@@ -913,15 +913,16 @@ def backtest_keyboard(mode="all", rt=None):
 
 def settings_menu_keyboard(rt=None):
     rt = rt or _get_runtime_settings()
-    wr_pct, pr_pct, pay_pct = int(round(rt["wr_threshold"] * 100)), int(round(rt["prune_threshold"] * 100)), int(round(rt["payout"] * 100))
+    wr_pct, pr_pct = int(round(rt["wr_threshold"] * 100)), int(round(rt["prune_threshold"] * 100))
     tz_lbl = SUPPORTED_TIMEZONES.get(rt["timezone"], ("Київ",))[0]
     src_lbl = "Dukascopy" if rt["bt_source"] == "dukascopy" else "Yahoo"
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(f"🎚 Авто-вимк: {wr_pct}% · Відсів: {pr_pct}%", callback_data="settings|thresholds")],
         [InlineKeyboardButton(f"🔬 Lab: {src_lbl} {rt['bt_days']}д (мін.{rt['prune_min_trades']} угод)", callback_data="settings|lab")],
         [InlineKeyboardButton(f"🧩 Конфлюентність: {rt['conflict_mode']} · ≥ {rt['confluence_threshold']:.1f}", callback_data="settings|confluence")],
+        [InlineKeyboardButton(f"🎯 Відбір: ≥{rt['min_confidence']}% · S/R Магніт {'ON' if rt['sr_require_near'] else 'OFF'}", callback_data="settings|selection")],
         [InlineKeyboardButton(f"⏱ Експірація: {rt['expiry_mode']} (Золота сер. / Фікс)", callback_data="settings|expiry")],
-        [InlineKeyboardButton(f"📰 Фільтри / Новини (±{rt['news_blackout_mins']}хв) · {pay_pct}%", callback_data="settings|filters")],
+        [InlineKeyboardButton(f"🌐 Сесії, Режим і Новини (±{rt['news_blackout_mins']}хв)", callback_data="settings|filters")],
         [InlineKeyboardButton(f"🕒 Пояс: {tz_lbl}", callback_data="settings|tz"), InlineKeyboardButton("🗑 Видалити слабкі", callback_data="del_menu|0")],
         [InlineKeyboardButton(f"⚙️ Групи стратегій ({len(STRATEGIES_META)})", callback_data="cat|MAIN"), InlineKeyboardButton("🎯 По парах", callback_data="pairs")],
         [InlineKeyboardButton("🗑 Повне скидання БД (GitHub)", callback_data="db_reset_ask")],
@@ -985,15 +986,20 @@ def expiry_keyboard(rt=None):
 
 def filters_keyboard(rt=None):
     rt = rt or _get_runtime_settings()
-    nm, pay = rt["news_blackout_mins"], int(round(rt["payout"] * 100))
+    nm = rt["news_blackout_mins"]
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton(("✅ " if strategies_status.get("news_filter", True) else "❌ ") + "Новини", callback_data="ftog|news_filter"),
             InlineKeyboardButton(("✅ " if strategies_status.get("session_filter", True) else "❌ ") + "Сесії", callback_data="ftog|session_filter"),
             InlineKeyboardButton(("✅ " if strategies_status.get("regime_filter", True) else "❌ ") + "Режим", callback_data="ftog|regime_filter"),
         ],
         [InlineKeyboardButton((f"• ±{v}хв •" if nm == v else f"±{v}хв"), callback_data=f"set_news|{v}") for v in (5, 15, 30)],
-        [InlineKeyboardButton((f"• {v}% •" if pay == v else f"{v}%"), callback_data=f"set_pay|{v}") for v in (80, 85, 88, 90)],
+        [InlineKeyboardButton("⬅️ Назад до налаштувань", callback_data="settings|main")],
+    ])
+
+
+def selection_keyboard(rt=None):
+    rt = rt or _get_runtime_settings()
+    return InlineKeyboardMarkup([
         [
             InlineKeyboardButton(("• Всі (0%) •" if rt["min_confidence"] == 0 else "Всі (0%)"), callback_data="set_minconf|0"),
             InlineKeyboardButton(("• ≥62% 🟢 •" if rt["min_confidence"] == 62 else "≥62% 🟢"), callback_data="set_minconf|62"),
@@ -1201,14 +1207,13 @@ def strategy_keyboard(category=None, pair=None, auto_map=None, page: int = 0, pe
 
 def _settings_summary_text(rt=None):
     rt = rt or _get_runtime_settings()
-    be = 100.0 / (1.0 + rt["payout"])
     src_lbl = "Dukascopy" if rt["bt_source"] == "dukascopy" else "Yahoo"
     return (
         "🎛 <b>Повна панель керування ботом</b>\n"
         f"• Стратегій у реєстрі: <b>{len(STRATEGIES_META)}</b> (видалено: {len(load_deleted_strategies())})\n"
         f"• Авто-вимкнення: <b>&lt;{rt['wr_threshold'] * 100:.0f}%</b> · Поріг видалення: <b>&lt;{rt['prune_threshold'] * 100:.0f}%</b> (≥{rt['prune_min_trades']} угод)\n"
         f"• Lab: <b>{src_lbl} {rt['bt_days']}д</b> · Конфлюентність: <b>{rt['conflict_mode']}</b> (≥{rt['confluence_threshold']:.1f})\n"
-        f"• Експірація: <b>{rt['expiry_mode']}</b> · Новини: <b>±{rt['news_blackout_mins']} хв</b> · Виплата: <b>{int(rt['payout'] * 100)}%</b> (беззбиток {be:.1f}%)\n"
+        f"• Експірація: <b>{rt['expiry_mode']}</b> · Новинний карантин: <b>±{rt['news_blackout_mins']} хв</b> (завжди ON)\n"
         f"• S/R live: <b>{'ON' if SR_LIVE_FILTER_ENABLED else 'OFF'}</b> (Магніт: <b>{'ON' if rt['sr_require_near'] else 'OFF'}</b>) · Мін. впевненість: <b>{rt['min_confidence']}%</b> · Anti-Tilt: <b>{ANTI_TILT_MAX_STREAK} → {ANTI_TILT_PAUSE_MIN} хв</b> · Meta-ML: <b>{'ON' if META_FILTER_ENABLED else 'OFF'}</b>"
     )
 
@@ -1244,7 +1249,7 @@ def _build_radar_screener():
     results = []
     def _eval_one(pair_name, ticker):
         try:
-            if strategies_status.get("news_filter", True) and is_high_impact_news_time(pair_name, blackout_mins=rt["news_blackout_mins"])[0]:
+            if is_high_impact_news_time(pair_name, blackout_mins=rt["news_blackout_mins"])[0]:
                 return None
             yahoo = normalize_yahoo_ticker(ticker, pair_name)
             df_5m = fetch_5m(ticker, yahoo)
@@ -1590,7 +1595,7 @@ def handle_callback(update, context):
         "toggle", "ftog", "cat", "cat_all", "pairs", "pair", "pair_all", "pcat", "pcat_all", "pair_toggle",
         "stats_clear_ask", "stats_clear_confirm", "db_reset_ask", "db_reset_confirm",
         "autodis_list", "autodis_en", "mute1h", "settings", "set_wr", "set_prune", "set_mintr",
-        "set_bt_src", "set_bt_days", "set_conf", "set_cmod", "set_emod", "set_news", "set_pay", "set_tz", "set_minconf", "tog_sr_near",
+        "set_bt_src", "set_bt_days", "set_conf", "set_cmod", "set_emod", "set_news", "set_tz", "set_minconf", "tog_sr_near",
         "lab_run_tg", "prune_now", "del_menu", "del_pruned_ask", "del_pruned_confirm",
         "del_one", "del_one_ok", "del_restore_ask", "del_restore_confirm", "review",
     ):
@@ -1681,8 +1686,15 @@ def handle_callback(update, context):
                 _safe_edit(query, f"🧩 <b>Конфлюентність</b> ({rt['conflict_mode']} · ≥ {rt['confluence_threshold']:.1f})", parse_mode="HTML", reply_markup=confluence_keyboard(rt))
             elif sub == "expiry":
                 _safe_edit(query, f"⏱ <b>Режим експірації: {rt['expiry_mode']}</b>", parse_mode="HTML", reply_markup=expiry_keyboard(rt))
+            elif sub == "selection":
+                _safe_edit(
+                    query,
+                    f"🎯 <b>Відбір сигналів</b>\n• Мін. впевненість автоскану: <b>{rt['min_confidence']}%</b>\n• S/R Магніт (вхід лише біля рівня): <b>{'ON' if rt['sr_require_near'] else 'OFF'}</b>",
+                    parse_mode="HTML",
+                    reply_markup=selection_keyboard(rt),
+                )
             elif sub == "filters":
-                _safe_edit(query, f"📰 <b>Фільтри, новини (±{rt['news_blackout_mins']}хв) та виплата ({int(rt['payout'] * 100)}%)</b>", parse_mode="HTML", reply_markup=filters_keyboard(rt))
+                _safe_edit(query, f"🌐 <b>Сесії, Режим і карантин новин (±{rt['news_blackout_mins']}хв · завжди ON)</b>", parse_mode="HTML", reply_markup=filters_keyboard(rt))
             elif sub == "tz":
                 _safe_edit(query, f"🕒 <b>Часовий пояс: {rt['timezone']}</b>", parse_mode="HTML", reply_markup=tz_keyboard(rt))
         elif action == "set_wr" and len(parts) == 2:
@@ -1718,19 +1730,15 @@ def handle_callback(update, context):
             mins = max(5, min(60, int(parts[1])))
             database.set_bot_setting("news_blackout_mins", str(mins))
             _safe_edit(query, f"📰 Новинний карантин: <b>±{mins} хв</b>", parse_mode="HTML", reply_markup=filters_keyboard())
-        elif action == "set_pay" and len(parts) == 2:
-            pay = max(0.50, min(0.98, float(parts[1]) / 100.0))
-            database.set_bot_setting("payout", f"{pay:.2f}")
-            _safe_edit(query, f"💹 Виплата: <b>{int(pay * 100)}%</b>", parse_mode="HTML", reply_markup=filters_keyboard())
         elif action == "set_minconf" and len(parts) == 2:
             mc = max(0, min(90, int(parts[1])))
             database.set_bot_setting("min_confidence", str(mc))
-            _safe_edit(query, f"🎯 Мін. впевненість автоскану: <b>{mc}%</b>", parse_mode="HTML", reply_markup=filters_keyboard())
+            _safe_edit(query, f"🎯 Мін. впевненість автоскану: <b>{mc}%</b>", parse_mode="HTML", reply_markup=selection_keyboard())
         elif action == "tog_sr_near":
             rt = _get_runtime_settings()
             nxt = not rt["sr_require_near"]
             database.set_bot_setting("sr_require_near", "true" if nxt else "false")
-            _safe_edit(query, f"🧲 S/R Магніт (вхід лише біля рівня): <b>{'ON' if nxt else 'OFF'}</b>", parse_mode="HTML", reply_markup=filters_keyboard())
+            _safe_edit(query, f"🧲 S/R Магніт (вхід лише біля рівня): <b>{'ON' if nxt else 'OFF'}</b>", parse_mode="HTML", reply_markup=selection_keyboard())
         elif action == "set_tz" and len(parts) == 2 and parts[1] in SUPPORTED_TIMEZONES:
             database.set_bot_setting("timezone", parts[1])
             _safe_edit(query, f"🕒 Часовий пояс: <b>{parts[1]}</b>", parse_mode="HTML", reply_markup=tz_keyboard())
@@ -1797,111 +1805,4 @@ def handle_callback(update, context):
             if parts[1] == "G":
                 database.mark_strategy_manual_enable("GLOBAL", "*", parts[2])
                 with _CFG_LOCK:
-                    changed = dict(strategies_status)
-                    if parts[2] in changed:
-                        changed[parts[2]] = True
-                        save_strategies_config(changed)
-                        strategies_status.update(changed)
-            elif parts[1] == "P" and len(parts) == 4:
-                database.mark_strategy_manual_enable("PAIR", parts[2], parts[3])
-            items, rt = database.get_auto_disabled_items(), _get_runtime_settings()
-            _safe_edit(query, auto_disabled_text(items, wr_threshold=rt["wr_threshold"]), parse_mode="HTML", reply_markup=auto_disabled_keyboard(items))
-        elif action == "review" and len(parts) == 2 and parts[1].isdigit():
-            sig_id = int(parts[1])
-            def review():
-                try:
-                    sig = database.get_signal_by_id(sig_id)
-                    if not sig:
-                        bot.send_message(chat_id=chat_id, text="⚠️ Угоду не знайдено.")
-                        return
-                    text = sig.get("ai_review")
-                    if not text:
-                        text = ai_advisor_instance.evaluate_closed_trade(_build_review_context(sig))
-                        if text and not text.startswith("⚠️"):
-                            database.save_signal_ai_review(sig_id, text)
-                    bot.send_message(chat_id=chat_id, text=f"🔍 <b>AI-розбір угоди #{sig_id}:</b>\n{html.escape(text)}", parse_mode="HTML")
-                except Exception:
-                    bot.send_message(chat_id=chat_id, text="❌ Помилка під час AI-розбору.")
-            threading.Thread(target=review, daemon=True).start()
-
-
-def handle_backtest_command(update, context):
-    args = [a.upper() for a in (context.args or [])]
-    if not args:
-        update.effective_message.reply_text("🧪 <b>Інтерактивний бектест і Lab</b>", parse_mode="HTML", reply_markup=backtest_keyboard("all"))
-        return
-    rev_only = "REV" in args
-    args = [a for a in args if a != "REV"]
-    pair = args[0] if args else "ALL"
-    if pair != "ALL" and pair not in PAIRS_MAP:
-        update.effective_message.reply_text("Невідома пара. Приклад: /backtest EUR/USD або /backtest ALL")
-        return
-    chat_id = update.effective_chat.id
-    if rev_only:
-        update.effective_message.reply_text(f"📊 REV 5m ({pair}) · порівнюю сесії OFF / ON…")
-        settings = dict(strategies_status)
-        threading.Thread(target=lambda: [send_chunked_html(chat_id, r) for r in (run_backtest_all_detailed(strategies_status=settings) if pair == "ALL" else [run_backtest(pair, strategies_status=settings)])], daemon=True).start()
-    else:
-        update.effective_message.reply_text(f"🧪 Запускаю бектест по всіх {len(STRATEGIES_META)} стратегіях для <b>{html.escape(pair)}</b>…", parse_mode="HTML")
-        _run_backtest_async(chat_id, pair, include_all=True)
-
-
-def send_daily_report(now=None):
-    now, rt = now or get_utc_now(), _get_runtime_settings()
-    for chat_id in list(AUTO_SCAN_CHATS):
-        try:
-            rows = database.get_chat_signals(chat_id, since=period_start("today", now), until=utc_datetime(now).replace(tzinfo=None))
-            lines = ["🌙 <b>Денний звіт · сьогодні (Київ)</b>", wr_line("Усього", rows, payout=rt["payout"], wr_threshold=rt["wr_threshold"])]
-            for st in sorted({r.get("strategy") for r in rows if r.get("strategy")})[:15]:
-                lines.append(wr_line(st, [row for row in rows if row.get("strategy") == st], payout=rt["payout"], wr_threshold=rt["wr_threshold"]))
-            bot.send_message(chat_id=chat_id, text="\n".join(lines), parse_mode="HTML")
-        except Exception:
-            pass
-
-
-def start_daily_report_loop():
-    def loop():
-        while True:
-            now = utc_datetime(get_utc_now())
-            time.sleep(max(1, (next_daily_report(now) - now).total_seconds()))
-            send_daily_report()
-    threading.Thread(target=loop, daemon=True).start()
-
-
-def main():
-    global bot
-    token = os.environ.get("TELEGRAM_TOKEN")
-    if not token:
-        raise ValueError("TELEGRAM_TOKEN не задано")
-    if not ADMIN_IDS and not ALLOW_OPEN_ADMIN:
-        logger.warning("ADMIN_IDS не задано: адмін-команди заблоковано.")
-    bot = Bot(token=token)
-    database.init_db()
-    AUTO_SCAN_CHATS.update(database.get_autoscan_chats())
-    _recover_pending_timers()
-    start_finnhub_ws()
-    start_background_checker()
-    start_auto_scanner_loop()
-    start_daily_report_loop()
-    bot.delete_webhook(drop_pending_updates=True)
-    updater = Updater(token=token, use_context=True)
-    updater.dispatcher.add_handler(CommandHandler("start", start))
-    updater.dispatcher.add_handler(CommandHandler("menu", handle_menu_command))
-    updater.dispatcher.add_handler(CommandHandler("check", handle_check_command))
-    updater.dispatcher.add_handler(CommandHandler("size", handle_size_command))
-    updater.dispatcher.add_handler(CommandHandler("health", handle_health_command))
-    updater.dispatcher.add_handler(CommandHandler("backtest", handle_backtest_command))
-    updater.dispatcher.add_handler(CommandHandler("export", handle_export_command))
-    updater.dispatcher.add_handler(CommandHandler("lab_run", handle_lab_run_command))
-    updater.dispatcher.add_handler(CommandHandler("lab", handle_lab_command))
-    updater.dispatcher.add_handler(MessageHandler(Filters.text & ~Filters.command, handle_message))
-    updater.dispatcher.add_handler(CallbackQueryHandler(handle_callback))
-    try:
-        updater.start_polling()
-        updater.idle()
-    finally:
-        stop_finnhub_ws()
-
-
-if __name__ == "__main__":
-    main()
+                    changed = dic
