@@ -1,4 +1,3 @@
-```python
 import json
 import logging
 import threading
@@ -187,4 +186,3 @@ class ReversionGuard:
     def register(self, pair, strategy, expiration):
         with self._lock:
             self._open[(pair, strategy)] = time.time() + expiration * 60
-```

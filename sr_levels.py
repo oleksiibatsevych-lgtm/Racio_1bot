@@ -1,4 +1,3 @@
-```python
 # -*- coding: utf-8 -*-
 """Каузальні локальні та глобальні рівні S/R, запас ходу, свіжість рівнів і побудова плану входу для Радара пари."""
 import re
@@ -534,4 +533,3 @@ def check_sr_live_filter(
         if require_near and not is_breakout:
             return False, f"S/R магніт: немає опору поруч (>{boost_atr:.2f} ATR)"
     return True, ""
-```

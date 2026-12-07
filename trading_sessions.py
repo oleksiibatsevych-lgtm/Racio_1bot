@@ -1,4 +1,3 @@
-```python
 # -*- coding: utf-8 -*-
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -157,4 +156,3 @@ def period_start(period, now):
     if period == "all":
         return None
     raise ValueError("Unknown statistics period")
-```

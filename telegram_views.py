@@ -1,4 +1,3 @@
-```python
 # -*- coding: utf-8 -*-
 import html
 import math
@@ -552,4 +551,3 @@ def time_stats_text(time_stats: dict, payout: float = PAYOUT, wr_threshold: floa
         wr = w / t * 100.0
         lines.append(f"  {wr_badge(w, t, payout, wr_threshold)} <b>{h:02d}:00–{h:02d}:59 UTC</b> — <b>{wr:.1f}%</b> ({w}✅/{t - w}❌ · {t})")
     return "\n".join(lines)
-```

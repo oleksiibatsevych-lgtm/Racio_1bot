@@ -1,4 +1,3 @@
-```python
 # -*- coding: utf-8 -*-
 import json
 import logging
@@ -1396,4 +1395,3 @@ def preview_pair_signals(pair_name: str, frames: dict[str, pd.DataFrame], now, s
         "put_strats": put_strats,
         "near_notes": near_notes,
     }
-```
