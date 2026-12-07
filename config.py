@@ -1,3 +1,4 @@
+```python
 # -*- coding: utf-8 -*-
 import os
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -171,3 +172,4 @@ def normalize_pair_name(ticker: str | None) -> str:
 
 def biquote_symbol(pair: str | None) -> str:
     return normalize_pair_name(pair).replace("/", "").upper()
+```
