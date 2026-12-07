@@ -1,3 +1,4 @@
+```python
 # -*- coding: utf-8 -*-
 import json
 import logging
@@ -32,7 +33,6 @@ STRATEGY_CATEGORIES = {**BASE_STRATEGY_CATEGORIES, **EXTENDED_CATEGORIES}
 GLOBAL_FILTERS = {
     "session_filter": "🌐 Фільтр торгових сесій",
     "regime_filter": "🧭 Фільтр режиму (CHOP/ADX/ATR)",
-    "news_filter": "📰 Карантин макроновин (FF)",
     "auto_disable_49": "🛡 Авто-вимкнення за WR%",
 }
 
@@ -53,6 +53,14 @@ BASE_STRATEGIES_META = {
     "CORE_MR_15M": {"title": "Core MeanRev 15m", "category": "CORE", "tf": "15m", "tf_min": 15, "exp": 15, "htf": 60, "regime": "RANGE", "priority": 97, "weight": 1.40},
     "CORE_PB_5M": {"title": "Core Pullback 5m", "category": "CORE", "tf": "5m", "tf_min": 5, "exp": 15, "htf": 15, "regime": "TREND", "priority": 96, "weight": 1.35},
     "CORE_PB_15M": {"title": "Core Pullback 15m", "category": "CORE", "tf": "15m", "tf_min": 15, "exp": 30, "htf": 60, "regime": "TREND", "priority": 97, "weight": 1.40},
+    "KC_RSI_5M": {"title": "Keltner+RSI 5m", "category": "MEAN", "tf": "5m", "tf_min": 5, "exp": 5, "htf": None, "regime": "RANGE", "priority": 88, "weight": 1.15},
+    "STOCH_X_5M": {"title": "Stoch Cross 5m", "category": "MEAN", "tf": "5m", "tf_min": 5, "exp": 3, "htf": None, "regime": "RANGE", "priority": 78, "weight": 0.90},
+    "STOCH_EMA_SR_5M": {"title": "Stoch+EMA+SR 5m", "category": "TREND", "tf": "5m", "tf_min": 5, "exp": 5, "htf": 15, "regime": "TREND", "priority": 91, "weight": 1.25},
+    "ALLIGATOR_5M": {"title": "Williams Alligator 5m", "category": "TREND", "tf": "5m", "tf_min": 5, "exp": 7, "htf": 15, "regime": "TREND", "priority": 90, "weight": 1.20},
+    "ALLIGATOR_15M": {"title": "Williams Alligator 15m", "category": "TREND", "tf": "15m", "tf_min": 15, "exp": 45, "htf": 60, "regime": "TREND", "priority": 92, "weight": 1.25},
+    "LW_SNIPER_5M": {"title": "Larry Williams Sniper 5m", "category": "VOL", "tf": "5m", "tf_min": 5, "exp": 7, "htf": None, "regime": "PA", "priority": 90, "weight": 1.20},
+    "LW_SNIPER_15M": {"title": "Larry Williams Sniper 15m", "category": "VOL", "tf": "15m", "tf_min": 15, "exp": 45, "htf": 60, "regime": "PA", "priority": 92, "weight": 1.25},
+    "MA_STOCH_5M": {"title": "MA+Stochastic 5m", "category": "TREND", "tf": "5m", "tf_min": 5, "exp": 5, "htf": 15, "regime": "TREND", "priority": 89, "weight": 1.15},
     # --- REV (3) ---
     "REV_RSI14": {"title": "REV RSI14", "category": "REV", "tf": "5m", "tf_min": 5, "exp": 60, "htf": None, "regime": "ANY", "priority": 100, "weight": 1.40},
     "REV_BB3": {"title": "REV BB3", "category": "REV", "tf": "5m", "tf_min": 5, "exp": 60, "htf": None, "regime": "ANY", "priority": 99, "weight": 1.35},
@@ -912,6 +920,27 @@ def _mhi_1m_series(ind: dict) -> np.ndarray:
     return out
 
 
+
+
+def _alligator_series(ind: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    hl2 = pd.Series((ind["h"] + ind["l"]) / 2.0, index=ind["index"])
+    jaw = hl2.ewm(alpha=1.0 / 13.0, min_periods=13, adjust=False).mean().shift(8).to_numpy(float)
+    teeth = hl2.ewm(alpha=1.0 / 8.0, min_periods=8, adjust=False).mean().shift(5).to_numpy(float)
+    lips = hl2.ewm(alpha=1.0 / 5.0, min_periods=5, adjust=False).mean().shift(3).to_numpy(float)
+    return jaw, teeth, lips
+
+
+def _lw_first_2h_mask(index: pd.DatetimeIndex) -> np.ndarray:
+    idx = pd.DatetimeIndex(index)
+    utc = idx.tz_localize("UTC") if idx.tz is None else idx.tz_convert("UTC")
+    lon = utc.tz_convert(LONDON)
+    ny = utc.tz_convert(NEW_YORK)
+    lon_ok = (lon.hour >= 8) & (lon.hour < 10)
+    ny_mins = ny.hour * 60 + ny.minute
+    ny_ok = (ny_mins >= 9 * 60 + 30) & (ny_mins < 11 * 60 + 30)
+    return np.asarray(lon_ok | ny_ok, dtype=bool)
+
+
 def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | None = None, htf_ctx: dict | None = None, regime_filter: bool = True) -> np.ndarray:
     if strategy_key in rev.PRESETS:
         if len(df) < 201:
@@ -953,6 +982,34 @@ def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | No
             trend_ok & (htf_trend == 1) & (c > ind["ema50"]) & (l <= ind["ema21"] + 0.25 * atr14) & (rsi7 < 42.0) & (c > o) & (c > ind["ema8"]),
             trend_ok & (htf_trend == -1) & (c < ind["ema50"]) & (h >= ind["ema21"] - 0.25 * atr14) & (rsi7 > 58.0) & (c < o) & (c < ind["ema8"]),
         )
+    elif strategy_key == "KC_RSI_5M":
+        raw = _sig_array((c < ind["kc_lo_20"]) & (rsi14 < 30.0) & (c > o),
+                         (c > ind["kc_up_20"]) & (rsi14 > 70.0) & (c < o))
+    elif strategy_key == "STOCH_X_5M":
+        k, d = ind["stoch_k"], ind["stoch_d"]
+        raw = _sig_array((k < 20.0) & (k > d) & (_prev(k) <= _prev(d)) & (c > o),
+                         (k > 80.0) & (k < d) & (_prev(k) >= _prev(d)) & (c < o))
+    elif strategy_key == "STOCH_EMA_SR_5M":
+        k, d = ind["stoch_k"], ind["stoch_d"]
+        piv = ind["pivots"]
+        near_sup = (l <= ind["ema21"] + 0.25 * atr14) | ((~np.isnan(piv["S1"])) & (l <= piv["S1"] + 0.25 * atr14))
+        near_res = (h >= ind["ema21"] - 0.25 * atr14) | ((~np.isnan(piv["R1"])) & (h >= piv["R1"] - 0.25 * atr14))
+        raw = _sig_array((c > ind["ema50"]) & near_sup & (k < 30.0) & (k > d) & (_prev(k) <= _prev(d)) & (c > o),
+                         (c < ind["ema50"]) & near_res & (k > 70.0) & (k < d) & (_prev(k) >= _prev(d)) & (c < o))
+    elif strategy_key in ("ALLIGATOR_5M", "ALLIGATOR_15M"):
+        jaw, teeth, lips = _alligator_series(ind)
+        bull = (lips > teeth) & (teeth > jaw) & (c > lips) & (_prev(c) <= _prev(lips)) & (c > o)
+        bear = (lips < teeth) & (teeth < jaw) & (c < lips) & (_prev(c) >= _prev(lips)) & (c < o)
+        raw = _sig_array(bull, bear)
+    elif strategy_key in ("LW_SNIPER_5M", "LW_SNIPER_15M"):
+        wpr = ind["wpr14"]
+        sess_ok = _lw_first_2h_mask(ind["index"])
+        raw = _sig_array(sess_ok & (_prev(wpr) < -85.0) & (wpr >= -80.0) & (c > o),
+                         sess_ok & (_prev(wpr) > -15.0) & (wpr <= -20.0) & (c < o))
+    elif strategy_key == "MA_STOCH_5M":
+        k, d = ind["stoch_k"], ind["stoch_d"]
+        raw = _sig_array((ind["ema21"] > ind["ema50"]) & (c > ind["ema50"]) & (k < 35.0) & (k > d) & (_prev(k) <= _prev(d)) & (c > o),
+                         (ind["ema21"] < ind["ema50"]) & (c < ind["ema50"]) & (k > 65.0) & (k < d) & (_prev(k) >= _prev(d)) & (c < o))
     elif strategy_key in EXTENDED_META:
         raw = eval_extended_strategy(df, strategy_key, ind, htf_trend)
     elif strategy_key in ("CRSI_5M", "CRSI_1M"):
@@ -1339,3 +1396,4 @@ def preview_pair_signals(pair_name: str, frames: dict[str, pd.DataFrame], now, s
         "put_strats": put_strats,
         "near_notes": near_notes,
     }
+```
