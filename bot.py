@@ -479,6 +479,227 @@ def _apply_live_auto_disable(sig):
         _sync_auto_disable_events(events, notify_chat_id=sig.get("chat_id"), wr_threshold=rt["wr_threshold"])
     except Exception:
         pass
+
+
+def _run_lab_in_thread(chat_id: int):
+    global _LAB_RUNNING
+    with _LAB_LOCK:
+        if _LAB_RUNNING:
+            bot.send_message(chat_id=chat_id, text="⏳ Лабораторія вже виконується у фоні.")
+            return
+        _LAB_RUNNING = True
+
+    def worker():
+        global _LAB_RUNNING
+        try:
+            rt = _get_runtime_settings()
+            src, days, payout = rt["bt_source"], rt["bt_days"], rt["payout"]
+            prune_th, min_tr = rt["prune_threshold"], rt["prune_min_trades"]
+            data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lab_data")
+            lab.download_and_merge(lab.PAIRS, data_dir, source=src, days=days)
+            data = {p: d for p in lab.PAIRS if (d := lab.load_pair(p, data_dir)) is columns:
+        df_out["volume"] = 0.0
+    df_out = df_out[["open", "high", "low", "close", "volume"]].dropna(subset=["open", "high", "low", "close"])
+    if df_out.index.tz is not None:
+        df_out.index = df_out.index.tz_convert("UTC").tz_localize(None)
+    return df_out.sort_index()
+
+
+def fetch_yahoo_fallback(ticker, interval="1m", range_period="5d"):
+    ttl = _YF_TTL_BY_INTERVAL.get(interval, 60)
+    cache_key = (ticker, interval)
+    with _DATA_LOCK:
+        cached = _YAHOO_CACHE.get(cache_key)
+        if cached and (time.time() - cached[0]) < ttl:
+            return cached[1].copy()
+    try:
+        df_yf = yf.Ticker(ticker).history(period=range_period, interval=interval, auto_adjust=True)
+        if df_yf is None or df_yf.empty:
+            df_yf = yf.download(tickers=ticker, period=range_period, interval=interval, progress=False, auto_adjust=True)
+        cleaned = _clean_yf_df(df_yf)
+        if not cleaned.empty:
+            with _DATA_LOCK:
+                _YAHOO_CACHE[cache_key] = (time.time(), cleaned)
+            return cleaned.copy()
+    except Exception:
+        pass
+    if BIQUOTE_ENABLED:
+        pair_clean = normalize_pair_name(ticker)
+        if pair_clean:
+            bq = fetch_biquote_ohlc(pair_clean, interval=interval, limit=500)
+            if not bq.empty:
+                with _DATA_LOCK:
+                    _YAHOO_CACHE[cache_key] = (time.time(), bq)
+                return bq.copy()
+    return pd.DataFrame()
+
+
+def prefetch_yahoo_batch(interval="1m", range_period="5d"):
+    ttl = _YF_TTL_BY_INTERVAL.get(interval, 60)
+    now_ts = time.time()
+    with _DATA_LOCK:
+        needed = [y for y in YAHOO_PAIRS_MAP.values() if not _YAHOO_CACHE.get((y, interval)) or (now_ts - _YAHOO_CACHE[(y, interval)][0]) >= ttl]
+    if not needed:
+        return
+    try:
+        raw = yf.download(tickers=" ".join(needed), period=range_period, interval=interval, group_by="ticker", threads=True, progress=False, auto_adjust=True)
+        if raw is None or raw.empty:
+            return
+        stamp = time.time()
+        with _DATA_LOCK:
+            if isinstance(raw.columns, pd.MultiIndex):
+                top = set(raw.columns.get_level_values(0))
+                for y in needed:
+                    if y in top:
+                        cleaned = _clean_yf_df(raw[y])
+                        if not cleaned.empty:
+                            _YAHOO_CACHE[(y, interval)] = (stamp, cleaned)
+            elif len(needed) == 1:
+                cleaned = _clean_yf_df(raw)
+                if not cleaned.empty:
+                    _YAHOO_CACHE[(needed[0], interval)] = (stamp, cleaned)
+    except Exception:
+        pass
+
+
+def resample_candles(df_1m, rule):
+    if df_1m is None or df_1m.empty:
+        return pd.DataFrame()
+    return df_1m.resample(rule, label="left", closed="left").agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}).dropna(subset=["open", "high", "low", "close"])
+
+
+def get_exit_price(ticker, expires_at, name=""):
+    quote = get_live_quote(ticker)
+    now = get_utc_now()
+    if quote:
+        price, ts = quote
+        quote_time = datetime.fromtimestamp(ts, timezone.utc).replace(tzinfo=None)
+        if price > 0 and 0 <= (now - quote_time).total_seconds() <= 20 and abs((quote_time - expires_at).total_seconds()) <= 20:
+            return float(price)
+    minute = pd.Timestamp(expires_at).floor("min")
+    ticks = tick_candles.get_1m(ticker, now_ts=now.replace(tzinfo=timezone.utc).timestamp())
+    if ticks is not None and not ticks.empty and minute in ticks.index and ticks.loc[minute, "volume"] > 0 and minute + pd.Timedelta(minutes=1) <= now:
+        return float(ticks.loc[minute, "close"])
+    yahoo_ticker = normalize_yahoo_ticker(ticker, name)
+    if yahoo_ticker:
+        df_yf = fetch_yahoo_fallback(yahoo_ticker, interval="1m", range_period="1d")
+        if df_yf is not None and not df_yf.empty and minute in df_yf.index and minute + pd.Timedelta(minutes=1) <= now:
+            return float(df_yf.loc[minute, "close"])
+    if BIQUOTE_ENABLED and abs((now - expires_at).total_seconds()) <= 45:
+        bq_p = fetch_biquote_quote(name or ticker, allow_stale=False)
+        if bq_p:
+            return float(bq_p)
+    return None
+
+
+def schedule_signal_timer(sig_id, timestamp_val, expiration_mins):
+    try:
+        delay = max(1, (parse_dt(timestamp_val) + timedelta(minutes=expiration_mins) - get_utc_now()).total_seconds())
+        t = threading.Timer(delay, process_signal_expiration, args=[sig_id])
+        t.daemon = True
+        t.start()
+    except Exception:
+        pass
+
+
+def _recover_pending_timers():
+    try:
+        for row in database.get_pending_signals():
+            exp_dt = parse_dt(row["expires_at"]) if row.get("expires_at") else parse_dt(row["timestamp_str"]) + timedelta(minutes=row["expiration_mins"])
+            t = threading.Timer(max(1, (exp_dt - get_utc_now()).total_seconds()), process_signal_expiration, args=[row["id"]])
+            t.daemon = True
+            t.start()
+    except Exception:
+        pass
+
+
+def start_background_checker():
+    def loop():
+        while True:
+            try:
+                for row in database.get_pending_signals():
+                    expiry = parse_dt(row["expires_at"]) if row.get("expires_at") else parse_dt(row["timestamp_str"]) + timedelta(minutes=row["expiration_mins"])
+                    if get_utc_now() >= expiry:
+                        process_signal_expiration(row["id"])
+            except Exception:
+                pass
+            time.sleep(20)
+    threading.Thread(target=loop, daemon=True).start()
+
+
+def _warm_scan_caches():
+    prefetch_yahoo_batch("1m", "5d")
+    if any(strategies_status.get(k, False) for k in _tfs_15m()):
+        prefetch_yahoo_batch("15m", "30d")
+    if any(strategies_status.get(k, False) for k in _tfs_60m()):
+        prefetch_yahoo_batch("60m", "60d")
+
+
+def start_auto_scanner_loop():
+    def loop():
+        while True:
+            try:
+                if AUTO_SCAN_CHATS:
+                    tilt_ok, tilt_reason = anti_tilt.check(database.get_recent_closed_signals)
+                    if not tilt_ok:
+                        if tilt_reason.startswith("Anti-Tilt:"):
+                            for chat_id in list(AUTO_SCAN_CHATS):
+                                try:
+                                    bot.send_message(chat_id=chat_id, text=f"🛑 <b>{html.escape(tilt_reason)}</b>\nАвтоскан призупинено. Ручний «📡 Сигнал зараз» працює.", parse_mode="HTML")
+                                except Exception:
+                                    pass
+                        time.sleep(max(1.0, 63.0 - (time.time() % 60)))
+                        continue
+                    _warm_scan_caches()
+                    for chat_id in list(AUTO_SCAN_CHATS):
+                        with ThreadPoolExecutor(max_workers=4) as executor:
+                            for f in [executor.submit(analyze_single_pair, chat_id, p, t, auto_mode=True) for p, t in PAIRS_MAP.items()]:
+                                try:
+                                    f.result(timeout=30)
+                                except Exception:
+                                    pass
+            except Exception:
+                pass
+            time.sleep(max(1.0, 63.0 - (time.time() % 60)))
+    threading.Thread(target=loop, daemon=True).start()
+
+
+def _sync_auto_disable_events(events, notify_chat_id=None, wr_threshold=None):
+    if not isinstance(events, dict):
+        return ""
+    th = float(wr_threshold) if isinstance(wr_threshold, (int, float)) else _get_runtime_settings()["wr_threshold"]
+    lines = []
+    disabled_global = events.get("disabled_global") or []
+    if disabled_global:
+        with _CFG_LOCK:
+            changed = dict(strategies_status)
+            for ev in disabled_global:
+                s_key = ev["strategy"]
+                if s_key in changed:
+                    changed[s_key] = False
+                lines.append(f"⛔ Глобально вимкнено <code>{html.escape(s_key)}</code>: {ev['wr'] * 100:.1f}% ({ev['wins']}/{ev['total']}) &lt; {th * 100:.0f}%")
+            save_strategies_config(changed)
+            strategies_status.update(changed)
+    for ev in (events.get("disabled_pair") or []):
+        lines.append(f"⛔ По парі <b>{html.escape(ev['pair'])}</b> вимкнено <code>{html.escape(ev['strategy'])}</code>: {ev['wr'] * 100:.1f}% ({ev['wins']}/{ev['total']})")
+    summary = "\n".join(lines)
+    if summary and notify_chat_id and bot is not None:
+        try:
+            bot.send_message(chat_id=notify_chat_id, text=f"🛡 <b>Авто-контроль (&lt;{th * 100:.0f}% WR):</b>\n{summary}", parse_mode="HTML")
+        except Exception:
+            pass
+    return summary
+
+
+def _apply_live_auto_disable(sig):
+    try:
+        if not isinstance(sig, dict) or not sig.get("strategy") or not strategies_status.get("auto_disable_49", True):
+            return
+        rt = _get_runtime_settings()
+        events = database.evaluate_and_apply_auto_disable(source="LIVE", pair_filter=sig.get("ticker"), strategy_filter=sig.get("strategy"), threshold=rt["wr_threshold"])
+        _sync_auto_disable_events(events, notify_chat_id=sig.get("chat_id"), wr_threshold=rt["wr_threshold"])
+    except Exception:
+        pass
         def _run_lab_in_thread(chat_id: int):
     global _LAB_RUNNING
     with _LAB_LOCK:
