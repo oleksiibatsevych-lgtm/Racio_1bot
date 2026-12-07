@@ -163,5 +163,13 @@
   "CORE_MR_5M": true,
   "CORE_MR_15M": true,
   "CORE_PB_5M": true,
-  "CORE_PB_15M": true
+  "CORE_PB_15M": true,
+  "KC_RSI_5M": true,
+  "STOCH_X_5M": true,
+  "STOCH_EMA_SR_5M": true,
+  "ALLIGATOR_5M": true,
+  "ALLIGATOR_15M": true,
+  "LW_SNIPER_5M": true,
+  "LW_SNIPER_15M": true,
+  "MA_STOCH_5M": true
 }
