@@ -1,3 +1,4 @@
+```python
 # -*- coding: utf-8 -*-
 import html
 import math
@@ -271,7 +272,7 @@ def stats_text(rows, period, auto_disabled_global=None, payout: float = PAYOUT, 
         return "\n".join(lines)
 
     lines.append(f"{wr_badge(wins, total, payout, wr_threshold)} <b>Загалом:</b> <b>{wr_pct:.1f}%</b> ({wins}✅ / {losses}❌ · {total} угод)")
-    lines.append(f"<i>Очікування ({int(float(payout) * 100)}% випл.): {ev_pct:+.1f}% · Беззбиток: {be_pct:.1f}% · Авто-вимк: &lt;{float(wr_threshold) * 100:.0f}%</i>")
+    lines.append(f"<i>Поріг авто-вимкнення: &lt;{float(wr_threshold) * 100:.0f}% WR</i>")
     lines.append("\n<b>📌 По стратегіях</b>")
     for cat_key, cat_title in STRATEGY_CATEGORIES.items():
         cat_items = []
@@ -513,7 +514,7 @@ def strategy_stat_text(strategy_key: str, live_rows: list, bt_rows: list, payout
     be = break_even_pct(payout)
     l_str = f"{lw / lt * 100:.1f}% ({lw}/{lt})" if lt else "немає даних"
     b_str = f"{bw / bt * 100:.1f}% ({bw}/{bt})" if bt else "немає даних"
-    return f"📊 Статистика стратегії\nLive: {l_str}\nBT: {b_str}\nБеззбиток ({int(payout * 100)}%): {be:.1f}%"
+    return f"📊 Статистика стратегії\nLive: {l_str}\nBT: {b_str}"
 
 
 def radar_screener_text(items: list[dict]) -> str:
@@ -551,3 +552,4 @@ def time_stats_text(time_stats: dict, payout: float = PAYOUT, wr_threshold: floa
         wr = w / t * 100.0
         lines.append(f"  {wr_badge(w, t, payout, wr_threshold)} <b>{h:02d}:00–{h:02d}:59 UTC</b> — <b>{wr:.1f}%</b> ({w}✅/{t - w}❌ · {t})")
     return "\n".join(lines)
+```
