@@ -1,4 +1,3 @@
-```python
 # -*- coding: utf-8 -*-
 import csv
 import html
@@ -480,9 +479,7 @@ def _apply_live_auto_disable(sig):
         _sync_auto_disable_events(events, notify_chat_id=sig.get("chat_id"), wr_threshold=rt["wr_threshold"])
     except Exception:
         pass
-
-
-def _run_lab_in_thread(chat_id: int):
+        def _run_lab_in_thread(chat_id: int):
     global _LAB_RUNNING
     with _LAB_LOCK:
         if _LAB_RUNNING:
@@ -817,9 +814,7 @@ def analyze_single_pair_report(chat_id, pair_name, ticker_finnhub):
         return msg
     except Exception:
         return f"❌ Помилка під час аналізу {html.escape(pair_name)}."
-
-
-def main_keyboard(chat_id):
+        def main_keyboard(chat_id):
     return ReplyKeyboardMarkup([
         [KeyboardButton("📡 Сигнал зараз"), KeyboardButton("🤖 Автоскан ON" if chat_id in AUTO_SCAN_CHATS else "🤖 Автоскан OFF")],
         [KeyboardButton("⏳ Активні угоди"), KeyboardButton("📜 Історія")],
@@ -1030,9 +1025,7 @@ def pairs_keyboard(auto_map=None):
         rows.append(row)
     rows.append([InlineKeyboardButton("⬅️ Назад", callback_data="cat|MAIN")])
     return InlineKeyboardMarkup(rows)
-
-
-def auto_disabled_keyboard(items, page: int = 0, per_page: int = 12):
+    def auto_disabled_keyboard(items, page: int = 0, per_page: int = 12):
     all_items = list(items) if isinstance(items, (list, tuple)) else []
     total_pages = max(1, (len(all_items) + per_page - 1) // per_page)
     page = max(0, min(page, total_pages - 1))
@@ -1216,9 +1209,7 @@ def _settings_summary_text(rt=None):
         f"• Експірація: <b>{rt['expiry_mode']}</b> · Новинний карантин: <b>±{rt['news_blackout_mins']} хв</b> (завжди ON)\n"
         f"• S/R live: <b>{'ON' if SR_LIVE_FILTER_ENABLED else 'OFF'}</b> (Магніт: <b>{'ON' if rt['sr_require_near'] else 'OFF'}</b>) · Мін. впевненість: <b>{rt['min_confidence']}%</b> · Anti-Tilt: <b>{ANTI_TILT_MAX_STREAK} → {ANTI_TILT_PAUSE_MIN} хв</b> · Meta-ML: <b>{'ON' if META_FILTER_ENABLED else 'OFF'}</b>"
     )
-
-
-def _build_pair_radar(pair_name):
+    def _build_pair_radar(pair_name):
     rt = _get_runtime_settings()
     ticker = PAIRS_MAP[pair_name]
     yahoo = normalize_yahoo_ticker(ticker, pair_name)
@@ -1490,9 +1481,7 @@ def _build_review_context(sig: dict) -> dict:
     except Exception:
         pass
     return enriched
-
-
-def handle_callback(update, context):
+    def handle_callback(update, context):
     query = update.callback_query
     chat_id = update.effective_chat.id
     parts = query.data.split("|")
@@ -1739,70 +1728,84 @@ def handle_callback(update, context):
             nxt = not rt["sr_require_near"]
             database.set_bot_setting("sr_require_near", "true" if nxt else "false")
             _safe_edit(query, f"🧲 S/R Магніт (вхід лише біля рівня): <b>{'ON' if nxt else 'OFF'}</b>", parse_mode="HTML", reply_markup=selection_keyboard())
-        elif action == "set_tz" and len(parts) == 2 and parts[1] in SUPPORTED_TIMEZONES:
-            database.set_bot_setting("timezone", parts[1])
-            _safe_edit(query, f"🕒 Часовий пояс: <b>{parts[1]}</b>", parse_mode="HTML", reply_markup=tz_keyboard())
-        elif action == "ftog" and len(parts) == 2 and parts[1] in GLOBAL_FILTERS:
-            with _CFG_LOCK:
-                changed = dict(strategies_status)
-                changed[parts[1]] = not changed.get(parts[1], False)
-                save_strategies_config(changed)
-                strategies_status.update(changed)
-            _safe_edit(query, "⚙️ Фільтр оновлено:", reply_markup=thresholds_keyboard() if parts[1] == "auto_disable_49" else filters_keyboard())
-        elif action == "cat" and len(parts) >= 2:
-            cat = parts[1]
-            page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
-            if cat == "MAIN":
-                _safe_edit(query, f"⚙️ <b>Групи стратегій ({len(STRATEGIES_META)}) та % вінрейту</b>", parse_mode="HTML", reply_markup=strategy_keyboard())
-            elif cat in STRATEGY_CATEGORIES:
-                _safe_edit(query, STRATEGY_CATEGORIES[cat], reply_markup=strategy_keyboard(category=cat, page=page))
-        elif action == "cat_all" and len(parts) == 3 and parts[1] in STRATEGY_CATEGORIES:
-            cat, on = parts[1], parts[2] == "1"
-            with _CFG_LOCK:
-                changed = dict(strategies_status)
-                for k, m in STRATEGIES_META.items():
-                    if m["category"] == cat:
-                        changed[k] = on
-                save_strategies_config(changed)
-                strategies_status.update(changed)
-            _safe_edit(query, STRATEGY_CATEGORIES[cat], reply_markup=strategy_keyboard(category=cat))
-        elif action == "toggle" and len(parts) >= 2:
-            key = parts[1]
-            page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
-            if key in STRATEGIES_META or key in GLOBAL_FILTERS:
-                with _CFG_LOCK:
-                    changed = dict(strategies_status)
-                    changed[key] = not changed.get(key, False)
-                    save_strategies_config(changed)
-                    strategies_status.update(changed)
-                cat = STRATEGIES_META[key]["category"] if key in STRATEGIES_META else "MAIN"
-                title = STRATEGY_CATEGORIES.get(cat, "⚙️ Групи стратегій")
-                _safe_edit(query, title, reply_markup=strategy_keyboard(category=None if cat == "MAIN" else cat, page=page))
-        elif action == "pairs":
-            _safe_edit(query, "🎯 Оберіть пару:", reply_markup=pairs_keyboard(database.get_auto_disabled_map()))
-        elif action == "pair" and len(parts) == 2 and parts[1] in PAIRS_MAP:
-            _safe_edit(query, f"🎯 Стратегії для <b>{html.escape(parts[1])}</b>", parse_mode="HTML", reply_markup=strategy_keyboard(pair=parts[1]))
-        elif action == "pair_all" and len(parts) == 3 and parts[1] in PAIRS_MAP:
-            database.set_pair_bulk_strategy_status(parts[1], list(ALL_STRATEGY_KEYS), parts[2] == "1")
-            _safe_edit(query, f"🎯 Стратегії для <b>{html.escape(parts[1])}</b>", parse_mode="HTML", reply_markup=strategy_keyboard(pair=parts[1]))
-        elif action == "pcat" and len(parts) >= 3 and parts[1] in PAIRS_MAP and parts[2] in STRATEGY_CATEGORIES:
-            page = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
-            _safe_edit(query, f"🎯 {html.escape(parts[1])} · {html.escape(STRATEGY_CATEGORIES[parts[2]])}", parse_mode="HTML", reply_markup=strategy_keyboard(category=parts[2], pair=parts[1], page=page))
-        elif action == "pcat_all" and len(parts) == 4 and parts[1] in PAIRS_MAP and parts[2] in STRATEGY_CATEGORIES:
-            database.set_pair_bulk_strategy_status(parts[1], [k for k, m in STRATEGIES_META.items() if m["category"] == parts[2]], parts[3] == "1")
-            _safe_edit(query, f"🎯 {html.escape(parts[1])} · {html.escape(STRATEGY_CATEGORIES[parts[2]])}", parse_mode="HTML", reply_markup=strategy_keyboard(category=parts[2], pair=parts[1]))
-        elif action == "pair_toggle" and len(parts) >= 3 and parts[1] in PAIRS_MAP and parts[2] in STRATEGIES_META:
-            pair, key = parts[1], parts[2]
-            page = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
-            database.set_pair_strategy_status(pair, key, not database.get_pair_strategy_status(pair, key))
-            cat = STRATEGIES_META[key]["category"]
-            _safe_edit(query, f"🎯 {html.escape(pair)} · {html.escape(STRATEGY_CATEGORIES[cat])}", parse_mode="HTML", reply_markup=strategy_keyboard(category=cat, pair=pair, page=page))
-        elif action == "autodis_list":
-            page = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
-            items, rt = database.get_auto_disabled_items(), _get_runtime_settings()
-            _safe_edit(query, auto_disabled_text(items, wr_threshold=rt["wr_threshold"]), parse_mode="HTML", reply_markup=auto_disabled_keyboard(items, page=page))
-        elif action == "autodis_en" and len(parts) >= 3:
-            if parts[1] == "G":
-                database.mark_strategy_manual_enable("GLOBAL", "*", parts[2])
-                with _CFG_LOCK:
-                    changed = dic
+        elif ac
+       def handle_backtest_command(update, context):
+    args = [a.upper() for a in (context.args or [])]
+    if not args:
+        update.effective_message.reply_text("🧪 <b>Інтерактивний бектест і Lab</b>", parse_mode="HTML", reply_markup=backtest_keyboard("all"))
+        return
+    rev_only = "REV" in args
+    args = [a for a in args if a != "REV"]
+    pair = args[0] if args else "ALL"
+    if pair != "ALL" and pair not in PAIRS_MAP:
+        update.effective_message.reply_text("Невідома пара. Приклад: /backtest EUR/USD або /backtest ALL")
+        return
+    chat_id = update.effective_chat.id
+    if rev_only:
+        update.effective_message.reply_text(f"📊 REV 5m ({pair}) · порівнюю сесії OFF / ON…")
+        settings = dict(strategies_status)
+        threading.Thread(target=lambda: [send_chunked_html(chat_id, r) for r in (run_backtest_all_detailed(strategies_status=settings) if pair == "ALL" else [run_backtest(pair, strategies_status=settings)])], daemon=True).start()
+    else:
+        update.effective_message.reply_text(f"🧪 Запускаю бектест по всіх {len(STRATEGIES_META)} стратегіях для <b>{html.escape(pair)}</b>…", parse_mode="HTML")
+        _run_backtest_async(chat_id, pair, include_all=True)
+
+
+def send_daily_report(now=None):
+    now, rt = now or get_utc_now(), _get_runtime_settings()
+    for chat_id in list(AUTO_SCAN_CHATS):
+        try:
+            rows = database.get_chat_signals(chat_id, since=period_start("today", now), until=utc_datetime(now).replace(tzinfo=None))
+            lines = ["🌙 <b>Денний звіт · сьогодні (Київ)</b>", wr_line("Усього", rows, payout=rt["payout"], wr_threshold=rt["wr_threshold"])]
+            for st in sorted({r.get("strategy") for r in rows if r.get("strategy")})[:15]:
+                lines.append(wr_line(st, [row for row in rows if row.get("strategy") == st], payout=rt["payout"], wr_threshold=rt["wr_threshold"]))
+            bot.send_message(chat_id=chat_id, text="\n".join(lines), parse_mode="HTML")
+        except Exception:
+            pass
+
+
+def start_daily_report_loop():
+    def loop():
+        while True:
+            now = utc_datetime(get_utc_now())
+            time.sleep(max(1, (next_daily_report(now) - now).total_seconds()))
+            send_daily_report()
+    threading.Thread(target=loop, daemon=True).start()
+
+
+def main():
+    global bot
+    token = os.environ.get("TELEGRAM_TOKEN")
+    if not token:
+        raise ValueError("TELEGRAM_TOKEN не задано")
+    if not ADMIN_IDS and not ALLOW_OPEN_ADMIN:
+        logger.warning("ADMIN_IDS не задано: адмін-команди заблоковано.")
+    bot = Bot(token=token)
+    database.init_db()
+    AUTO_SCAN_CHATS.update(database.get_autoscan_chats())
+    _recover_pending_timers()
+    start_finnhub_ws()
+    start_background_checker()
+    start_auto_scanner_loop()
+    start_daily_report_loop()
+    bot.delete_webhook(drop_pending_updates=True)
+    updater = Updater(token=token, use_context=True)
+    updater.dispatcher.add_handler(CommandHandler("start", start))
+    updater.dispatcher.add_handler(CommandHandler("menu", handle_menu_command))
+    updater.dispatcher.add_handler(CommandHandler("check", handle_check_command))
+    updater.dispatcher.add_handler(CommandHandler("size", handle_size_command))
+    updater.dispatcher.add_handler(CommandHandler("health", handle_health_command))
+    updater.dispatcher.add_handler(CommandHandler("backtest", handle_backtest_command))
+    updater.dispatcher.add_handler(CommandHandler("export", handle_export_command))
+    updater.dispatcher.add_handler(CommandHandler("lab_run", handle_lab_run_command))
+    updater.dispatcher.add_handler(CommandHandler("lab", handle_lab_command))
+    updater.dispatcher.add_handler(MessageHandler(Filters.text & ~Filters.command, handle_message))
+    updater.dispatcher.add_handler(CallbackQueryHandler(handle_callback))
+    try:
+        updater.start_polling()
+        updater.idle()
+    finally:
+        stop_finnhub_ws()
+
+
+if __name__ == "__main__":
+    main() 
