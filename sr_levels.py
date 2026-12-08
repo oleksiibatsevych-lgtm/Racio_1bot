@@ -463,6 +463,8 @@ def analyze_pair_sr(
         "recommended_scope": rec_scope,
         "setup_desc": setup_desc,
         "best_dist_atr": round(chosen["dist_atr"], 2) if chosen else None,
+        "best_dist_pts": round(chosen["dist_pts"], 1) if chosen else None,
+        "room_label": ("достатньо простору" if (room_atr_val is not None and room_atr_val >= 1.5) else ("середній запас" if (room_atr_val is not None and room_atr_val >= 1.2) else "тісний коридор")),
         "call_target": {
             "price": _entry_for(best_call["level"]["price"], "CALL", best_call["scope"]),
             "exp": _suggest_expiry(best_call["scope"], vol_ratio),

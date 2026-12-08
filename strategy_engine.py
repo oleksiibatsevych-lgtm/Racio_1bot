@@ -336,6 +336,7 @@ def resolve_confluence(
     strategy_weights: dict | None = None,
     family_cap: float | None = None,
     regime_weighting: bool | None = None,
+    sr_bonus: float = 0.0,
 ) -> tuple[list[dict], str]:
     if not candidates:
         return [], "Немає вхідних умов від стратегій"
@@ -369,7 +370,8 @@ def resolve_confluence(
 
     if calls and puts and (abs(net) < 1e-9 or (len(calls) == len(puts) and abs(net) < 0.35)):
         return [], f"Конфлікт/нічия: {len(calls)} CALL ({call_score:.1f}) vs {len(puts)} PUT ({put_score:.1f})"
-    if abs(net) < th:
+    eff_net = abs(net) + max(0.0, float(sr_bonus or 0.0))
+    if eff_net < th:
         return [], f"Слабка конфлюентність: |{net:+.2f}| < порогу {th:.2f} ({len(calls)} CALL / {len(puts)} PUT)"
 
     win_dir = "CALL" if net > 0 else "PUT"
@@ -404,7 +406,8 @@ def resolve_confluence(
 
     primary = dict(winners[0])
     primary["signal"] = win_dir
-    primary["confluence_score"] = round(abs(net), 2)
+    primary["confluence_score"] = round(eff_net, 2)
+    primary["sr_bonus"] = round(max(0.0, float(sr_bonus or 0.0)), 2)
     primary["net_score"] = round(net, 2)
     primary["call_votes"] = len(calls)
     primary["put_votes"] = len(puts)
@@ -1395,3 +1398,112 @@ def preview_pair_signals(pair_name: str, frames: dict[str, pd.DataFrame], now, s
         "put_strats": put_strats,
         "near_notes": near_notes,
     }
+
+
+def generate_early_sr_candidates(
+    pair_name: str,
+    frames: dict[str, pd.DataFrame],
+    now,
+    strategies_status: dict | None = None,
+    sr_plan: dict | None = None,
+    pair_enabled=None,
+) -> list[dict]:
+    """⚡ Ранній S/R-вхід на поточній свічці: лише при GO (<=0.45 ATR), запасі >=1.5 ATR, 2+ голосах і підтвердженні 1m або останніх 90с 5m."""
+    if not sr_plan or not sr_plan.get("ok"):
+        return []
+    if sr_plan.get("readiness") != "GO":
+        return []
+    rec_dir = sr_plan.get("recommended_direction")
+    if rec_dir not in ("CALL", "PUT"):
+        return []
+    dist_atr = sr_plan.get("best_dist_atr")
+    room_atr = sr_plan.get("room_atr")
+    if dist_atr is None or dist_atr > 0.45 or room_atr is None or room_atr < 1.5:
+        return []
+
+    now_ts = pd.Timestamp(now)
+    if now_ts.tzinfo is not None:
+        now_ts = now_ts.tz_convert("UTC").tz_localize(None)
+
+    df5 = _normalize_frame(frames.get("5m"))
+    if df5.empty or len(df5) < 201:
+        return []
+
+    bar_end_5m = df5.index[-1] + pd.Timedelta(minutes=5)
+    secs_to_close = (bar_end_5m - now_ts).total_seconds()
+    late_candle_ok = 0 <= secs_to_close <= 90
+
+    df1 = _normalize_frame(frames.get("1m"))
+    m1_ok = False
+    if not df1.empty:
+        closed1 = df1.loc[df1.index + pd.Timedelta(minutes=1) <= now_ts]
+        if not closed1.empty:
+            last1 = closed1.iloc[-1]
+            m1_ok = (float(last1["Close"]) > float(last1["Open"])) if rec_dir == "CALL" else (float(last1["Close"]) < float(last1["Open"]))
+
+    if not (late_candle_ok or m1_ok):
+        return []
+
+    status = strategies_status if strategies_status is not None else {}
+    use_session = bool(status.get("session_filter", False))
+    use_regime = bool(status.get("regime_filter", True))
+
+    ind5 = compute_base_indicators(df5)
+    df15 = _normalize_frame(frames.get("15m"))
+    htf_ctx = htf_alignment(df5, df15 if not df15.empty else None, 5, 15)
+
+    agreeing, opposing = [], []
+    for strategy_key, meta in list(STRATEGIES_META.items()):
+        if meta.get("tf") != "5m" or not status.get(strategy_key, False):
+            continue
+        if strategy_key in rev.PRESETS:
+            continue
+        if use_session and not session_allowed(strategy_key, now_ts):
+            continue
+        if pair_enabled is not None and not pair_enabled(pair_name, strategy_key):
+            continue
+        sig_series = evaluate_strategy_series(df5, strategy_key, ind=ind5, htf_ctx=htf_ctx, regime_filter=use_regime)
+        sv = int(sig_series[-1]) if len(sig_series) else 0
+        if sv > 0:
+            (agreeing if rec_dir == "CALL" else opposing).append(strategy_key)
+        elif sv < 0:
+            (agreeing if rec_dir == "PUT" else opposing).append(strategy_key)
+
+    if len(agreeing) < 2 or opposing:
+        return []
+
+    primary_key = agreeing[0]
+    meta = STRATEGIES_META.get(primary_key, {})
+    last_close = float(ind5["c"][-1])
+    atr_v = float(ind5["atr14"][-1]) if not np.isnan(ind5["atr14"][-1]) else float(sr_plan.get("atr_5m") or 0.0005)
+    rsi_v = float(ind5["rsi14"][-1]) if not np.isnan(ind5["rsi14"][-1]) else 50.0
+    adx_v = float(ind5["adx"][-1]) if not np.isnan(ind5["adx"][-1]) else 20.0
+    chop_v = float(ind5["chop"][-1]) if not np.isnan(ind5["chop"][-1]) else 50.0
+    vr_v = float(ind5["vol_ratio"][-1]) if not np.isnan(ind5["vol_ratio"][-1]) else 1.0
+
+    return [{
+        "strategy": primary_key,
+        "title": meta.get("title", primary_key),
+        "category": meta.get("category", "CORE"),
+        "signal": rec_dir,
+        "tf": "5m",
+        "tf_minutes": 5,
+        "current_price": last_close,
+        "atr": atr_v,
+        "rsi": rsi_v,
+        "adx": adx_v,
+        "chop": chop_v,
+        "vol_ratio": vr_v,
+        "regime": meta.get("regime", "RANGE"),
+        "priority": int(meta.get("priority", 90)) + 5,
+        "weight": float(meta.get("weight", 1.1)),
+        "bar_end": now_ts.to_pydatetime(),
+        "confirmations": len(agreeing),
+        "agreeing_strategies": agreeing,
+        "opposing_strategies": [],
+        "confluence_score": round(len(agreeing) + 0.5, 2),
+        "suggested_exp": int(sr_plan.get("recommended_exp") or meta.get("exp") or 5),
+        "exp_mode": "FIX",
+        "early_sr": True,
+        "sr_note": f"⚡ Ранній S/R вхід ({dist_atr:.2f} ATR · запас {room_atr:.1f} ATR)",
+    }]

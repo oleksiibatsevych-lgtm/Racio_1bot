@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Повне безпечне очищення PostgreSQL (схема public), скидання deleted_strategies.json та strategies_config.json до еталона GitHub."""
+"""Повне безпечне очищення PostgreSQL (схема public), скидання deleted_strategies.json та увімкнення ВСІХ стратегій."""
 import argparse
 import json
 import logging
@@ -12,14 +12,11 @@ from strategy_engine import FULL_STRATEGIES_META, restore_all_deleted_strategies
 
 logger = logging.getLogger(__name__)
 
-LEGACY_DISABLED = {
-    "CRSI_1M", "VALUE_CH_1M", "EXH_STRK_1M", "EXH_STRK_3M",
-    "MTF_PB_1M_15", "EMA_RIB_3M", "ST_MOM_3M", "PA_MHI_1M",
-}
+LEGACY_DISABLED = set()
 
 
 def build_clean_github_config() -> dict:
-    cfg = {k: (k not in LEGACY_DISABLED) for k in FULL_STRATEGIES_META}
+    cfg = {k: True for k in FULL_STRATEGIES_META}
     cfg.update({
         "session_filter": True,
         "regime_filter": True,
@@ -77,7 +74,7 @@ def reset_database_and_config(config_path: str | Path | None = None, reset_confi
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Повне очищення БД і повернення конфігурації до чистого GitHub.")
+    parser = argparse.ArgumentParser(description="Повне очищення БД і повернення конфігурації до всіх активних стратегій.")
     parser.add_argument("--yes", action="store_true", help="Підтвердити повне видалення всіх даних у БД")
     parser.add_argument("--keep-config", action="store_true", help="Не перезаписувати strategies_config.json")
     args = parser.parse_args()

@@ -79,6 +79,7 @@ from strategy_engine import (
     STRATEGY_CATEGORIES,
     delete_strategies_permanently,
     diagnose_pair_market,
+    generate_early_sr_candidates,
     generate_all_candidates as generate_candidates,
     get_strategy_expiration,
     is_known_strategy,
@@ -116,6 +117,38 @@ STRATEGIES_CONFIG_FILE = Path(__file__).with_name("strategies_config.json")
 _CFG_LOCK = threading.RLock()
 strategies_status = load_all_strategy_config(STRATEGIES_CONFIG_FILE)
 AUTO_SCAN_CHATS = set()
+_PAIR_LOSS_STREAK = {}
+_PAIR_COOLDOWN_UNTIL = {}
+
+
+def _is_pair_cooled_down(pair_name: str):
+    until = _PAIR_COOLDOWN_UNTIL.get(normalize_pair_name(pair_name))
+    if not until:
+        return False, 0
+    rem = (until - get_utc_now()).total_seconds()
+    if rem > 0:
+        return True, max(1, int((rem + 59) // 60))
+    _PAIR_COOLDOWN_UNTIL.pop(normalize_pair_name(pair_name), None)
+    return False, 0
+
+
+def _record_pair_outcome(pair_name: str, result: str, chat_id=None):
+    key = normalize_pair_name(pair_name)
+    with _CFG_LOCK:
+        if result == "WIN":
+            _PAIR_LOSS_STREAK[key] = 0
+            return
+        if result == "LOSS":
+            streak = int(_PAIR_LOSS_STREAK.get(key, 0)) + 1
+            _PAIR_LOSS_STREAK[key] = streak
+            if streak >= 2:
+                _PAIR_LOSS_STREAK[key] = 0
+                _PAIR_COOLDOWN_UNTIL[key] = get_utc_now() + timedelta(minutes=30)
+                if chat_id and bot is not None:
+                    try:
+                        bot.send_message(chat_id=chat_id, text=f"⏸ <b>Охолодження пари {html.escape(key)}:</b> 2 LOSS поспіль → пауза на 30 хв.", parse_mode="HTML")
+                    except Exception:
+                        pass
 
 
 def _get_runtime_settings():
@@ -601,7 +634,13 @@ def signal_action_keyboard(strategy_key):
 
 def notify_settlement(sig, result, exit_price, pips):
     report = settlement_text(result, exit_price, pips, pair=sig.get("ticker"), entry_price=sig.get("entry_price"), signal_type=sig.get("signal_type"))
-    markup = InlineKeyboardMarkup([[InlineKeyboardButton("🔍 Розбір закритої угоди", callback_data=f"review|{sig['id']}")]]) if (ai_advisor_instance.api_key and result in ("WIN", "LOSS", "NEUTRAL")) else None
+    pair_lbl = normalize_pair_name(sig.get("ticker") or "")
+    btns = []
+    if pair_lbl in PAIRS_MAP:
+        btns.append(InlineKeyboardButton(f"🔍 Радар {pair_lbl}", callback_data=f"check_go|{pair_lbl}"))
+    if ai_advisor_instance.api_key and result in ("WIN", "LOSS", "NEUTRAL"):
+        btns.append(InlineKeyboardButton("🤖 AI-розбір", callback_data=f"review|{sig['id']}"))
+    markup = InlineKeyboardMarkup([btns]) if btns else None
     try:
         bot.edit_message_text(chat_id=sig["chat_id"], message_id=sig["message_id"], text=(sig.get("message_text") or "") + "\n\n" + report, parse_mode="HTML", reply_markup=markup)
     except Exception:
@@ -648,6 +687,7 @@ def process_signal_expiration(sig_id):
         notify_settlement(sig, result, exit_price, pips)
         if result in ("WIN", "LOSS"):
             _apply_live_auto_disable(sig)
+            _record_pair_outcome(sig.get("ticker") or "", result, chat_id=sig.get("chat_id"))
     except Exception:
         if claimed:
             database.release_signal(sig_id)
@@ -658,6 +698,9 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
         return False, "Невідома стратегія"
     if news_is_bad:
         return False, "Пауза через новини"
+    cd_on, cd_mins = _is_pair_cooled_down(pair_name)
+    if cd_on:
+        return False, f"Охолодження пари ({cd_mins} хв після 2 LOSS)"
     try:
         mute_res = database.is_strategy_muted(cand["strategy"])
         if isinstance(mute_res, tuple) and mute_res[0]:
@@ -766,9 +809,15 @@ def analyze_single_pair(chat_id, pair_name, ticker_finnhub, auto_mode=False, sta
         yahoo = normalize_yahoo_ticker(ticker_finnhub, pair_name)
         df_5m = fetch_5m(ticker_finnhub, yahoo)
         frames = build_mtf_frames(ticker_finnhub, yahoo, df_5m)
-        raw_cands = generate_candidates(pair_name, frames, get_utc_now(), dict(strategies_status), pair_enabled=database.get_pair_strategy_status)
+        now = get_utc_now()
+        lp = get_live_price(ticker_finnhub) or (fetch_biquote_quote(pair_name, allow_stale=False) if BIQUOTE_ENABLED else None)
+        sr_plan = sr_levels.analyze_pair_sr(pair_name, frames.get("5m"), frames.get("15m"), frames.get("60m"), live_price=lp) if (SR_LIVE_FILTER_ENABLED and frames.get("5m") is not None) else None
+        sr_bonus = 0.5 if (sr_plan and sr_plan.get("readiness") == "GO") else 0.0
+        raw_cands = generate_candidates(pair_name, frames, now, dict(strategies_status), pair_enabled=database.get_pair_strategy_status)
         eligible = _filter_unmuted(raw_cands)
-        cands = resolve_confluence(eligible, conflict_mode=rt["conflict_mode"], threshold=rt["confluence_threshold"], expiry_mode=rt["expiry_mode"])[0] if (rt["conflict_mode"] != "IND" or rt["expiry_mode"] != "FIX") else eligible
+        cands = resolve_confluence(eligible, conflict_mode=rt["conflict_mode"], threshold=rt["confluence_threshold"], expiry_mode=rt["expiry_mode"], sr_bonus=sr_bonus)[0] if (rt["conflict_mode"] != "IND" or rt["expiry_mode"] != "FIX") else eligible
+        if not cands and sr_plan:
+            cands = _filter_unmuted(generate_early_sr_candidates(pair_name, frames, now, dict(strategies_status), sr_plan, pair_enabled=database.get_pair_strategy_status))
         for cand in cands:
             if process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=frames, auto_mode=auto_mode)[0]:
                 return True
@@ -789,9 +838,16 @@ def analyze_single_pair_report(chat_id, pair_name, ticker_finnhub):
         if df_5m is None or df_5m.empty:
             return f"⚠️ <b>{html.escape(pair_name)}</b>: не вдалося отримати котирування."
         now = get_utc_now()
+        lp = get_live_price(ticker_finnhub) or (fetch_biquote_quote(pair_name, allow_stale=False) if BIQUOTE_ENABLED else None)
+        sr_plan = sr_levels.analyze_pair_sr(pair_name, frames.get("5m"), frames.get("15m"), frames.get("60m"), live_price=lp) if (SR_LIVE_FILTER_ENABLED and frames.get("5m") is not None) else None
+        sr_bonus = 0.5 if (sr_plan and sr_plan.get("readiness") == "GO") else 0.0
         raw_cands = generate_candidates(pair_name, frames, now, dict(strategies_status), pair_enabled=database.get_pair_strategy_status)
         eligible = _filter_unmuted(raw_cands)
-        cands, conf_reason = resolve_confluence(eligible, conflict_mode=rt["conflict_mode"], threshold=rt["confluence_threshold"], expiry_mode=rt["expiry_mode"])
+        cands, conf_reason = resolve_confluence(eligible, conflict_mode=rt["conflict_mode"], threshold=rt["confluence_threshold"], expiry_mode=rt["expiry_mode"], sr_bonus=sr_bonus)
+        if not cands and sr_plan:
+            early = _filter_unmuted(generate_early_sr_candidates(pair_name, frames, now, dict(strategies_status), sr_plan, pair_enabled=database.get_pair_strategy_status))
+            if early:
+                cands = early
         skipped = []
         for cand in cands:
             ok, reason = process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=frames, auto_mode=False)
@@ -916,15 +972,13 @@ def settings_menu_keyboard(rt=None):
     tz_lbl = SUPPORTED_TIMEZONES.get(rt["timezone"], ("Київ",))[0]
     src_lbl = "Dukascopy" if rt["bt_source"] == "dukascopy" else "Yahoo"
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(f"🎚 Авто-вимк: {wr_pct}% · Відсів: {pr_pct}%", callback_data="settings|thresholds")],
-        [InlineKeyboardButton(f"🔬 Lab: {src_lbl} {rt['bt_days']}д (мін.{rt['prune_min_trades']} угод)", callback_data="settings|lab")],
-        [InlineKeyboardButton(f"🧩 Конфлюентність: {rt['conflict_mode']} · ≥ {rt['confluence_threshold']:.1f}", callback_data="settings|confluence")],
-        [InlineKeyboardButton(f"🎯 Відбір: ≥{rt['min_confidence']}% · S/R Магніт {'ON' if rt['sr_require_near'] else 'OFF'}", callback_data="settings|selection")],
-        [InlineKeyboardButton(f"⏱ Експірація: {rt['expiry_mode']} (Золота сер. / Фікс)", callback_data="settings|expiry")],
+        [InlineKeyboardButton(f"🎯 Якість сигналів: ≥{rt['min_confidence']}% · Магніт {'ON' if rt['sr_require_near'] else 'OFF'}", callback_data="settings|selection")],
+        [InlineKeyboardButton(f"🧩 Збіг стратегій: {rt['conflict_mode']} · ≥{rt['confluence_threshold']:.1f}", callback_data="settings|confluence")],
+        [InlineKeyboardButton(f"🔬 Бектест і відбір: {src_lbl} {rt['bt_days']}д · <{pr_pct}%", callback_data="settings|lab")],
+        [InlineKeyboardButton(f"🛡 Авто-вимкнення WR: <{wr_pct}%", callback_data="settings|thresholds"), InlineKeyboardButton(f"⏱ Експірація: {rt['expiry_mode']}", callback_data="settings|expiry")],
         [InlineKeyboardButton(f"🌐 Сесії, Режим і Новини (±{rt['news_blackout_mins']}хв)", callback_data="settings|filters")],
-        [InlineKeyboardButton(f"🕒 Пояс: {tz_lbl}", callback_data="settings|tz"), InlineKeyboardButton("🗑 Видалити слабкі", callback_data="del_menu|0")],
-        [InlineKeyboardButton(f"⚙️ Групи стратегій ({len(STRATEGIES_META)})", callback_data="cat|MAIN"), InlineKeyboardButton("🎯 По парах", callback_data="pairs")],
-        [InlineKeyboardButton("🗑 Повне скидання БД (GitHub)", callback_data="db_reset_ask")],
+        [InlineKeyboardButton(f"⚙️ Стратегії ({len(STRATEGIES_META)})", callback_data="cat|MAIN"), InlineKeyboardButton("🎯 По парах", callback_data="pairs")],
+        [InlineKeyboardButton(f"🕒 Пояс: {tz_lbl}", callback_data="settings|tz"), InlineKeyboardButton("♻️ Повне очищення (усі активні)", callback_data="db_reset_ask")],
         [InlineKeyboardButton("🏠 Головне меню", callback_data="main_menu")],
     ])
 
@@ -932,6 +986,7 @@ def settings_menu_keyboard(rt=None):
 def lab_settings_keyboard(rt=None):
     rt = rt or _get_runtime_settings()
     src, days, mt = rt["bt_source"], rt["bt_days"], rt["prune_min_trades"]
+    pcur = int(round(rt["prune_threshold"] * 100))
     return InlineKeyboardMarkup([
         [
             InlineKeyboardButton(("• Dukascopy •" if src == "dukascopy" else "Dukascopy"), callback_data="set_bt_src|dukascopy"),
@@ -948,7 +1003,10 @@ def lab_settings_keyboard(rt=None):
             InlineKeyboardButton(("• ≥20 •" if mt == 20 else "≥20"), callback_data="set_mintr|20"),
             InlineKeyboardButton(("• ≥30 •" if mt == 30 else "≥30"), callback_data="set_mintr|30"),
         ],
-        [InlineKeyboardButton("🔬 Запустити Lab зараз", callback_data="lab_run_tg"), InlineKeyboardButton("🧹 Відсіяти зараз", callback_data="prune_now")],
+        [InlineKeyboardButton((f"• <{v}% •" if pcur == v else f"<{v}%"), callback_data=f"set_prune|{v}") for v in (45, 48, 50)],
+        [InlineKeyboardButton((f"• <{v}% •" if pcur == v else f"<{v}%"), callback_data=f"set_prune|{v}") for v in (52, 55, 56)],
+        [InlineKeyboardButton("🔬 Запустити бектест (Lab)", callback_data="lab_run_tg")],
+        [InlineKeyboardButton("🧹 Вимкнути слабкі", callback_data="prune_now"), InlineKeyboardButton("🗑 Видалити слабкі", callback_data="del_menu|0")],
         [InlineKeyboardButton("⬅️ Назад до налаштувань", callback_data="settings|main")],
     ])
 
@@ -1208,12 +1266,11 @@ def _settings_summary_text(rt=None):
     rt = rt or _get_runtime_settings()
     src_lbl = "Dukascopy" if rt["bt_source"] == "dukascopy" else "Yahoo"
     return (
-        "🎛 <b>Повна панель керування ботом</b>\n"
-        f"• Стратегій у реєстрі: <b>{len(STRATEGIES_META)}</b> (видалено: {len(load_deleted_strategies())})\n"
-        f"• Авто-вимкнення: <b>&lt;{rt['wr_threshold'] * 100:.0f}%</b> · Поріг видалення: <b>&lt;{rt['prune_threshold'] * 100:.0f}%</b> (≥{rt['prune_min_trades']} угод)\n"
-        f"• Lab: <b>{src_lbl} {rt['bt_days']}д</b> · Конфлюентність: <b>{rt['conflict_mode']}</b> (≥{rt['confluence_threshold']:.1f})\n"
-        f"• Експірація: <b>{rt['expiry_mode']}</b> · Новинний карантин: <b>±{rt['news_blackout_mins']} хв</b> (завжди ON)\n"
-        f"• S/R live: <b>{'ON' if SR_LIVE_FILTER_ENABLED else 'OFF'}</b> (Магніт: <b>{'ON' if rt['sr_require_near'] else 'OFF'}</b>) · Мін. впевненість: <b>{rt['min_confidence']}%</b> · Anti-Tilt: <b>{ANTI_TILT_MAX_STREAK} → {ANTI_TILT_PAUSE_MIN} хв</b> · Meta-ML: <b>{'ON' if META_FILTER_ENABLED else 'OFF'}</b>"
+        "🎛 <b>Налаштування бота</b>\n"
+        f"• Активних стратегій: <b>{len(STRATEGIES_META)}</b> (видалено: {len(load_deleted_strategies())})\n"
+        f"• Сигнали: збіг <b>{rt['conflict_mode']} ≥{rt['confluence_threshold']:.1f}</b> · мін. впевненість <b>{rt['min_confidence']}%</b> · S/R Магніт <b>{'ON' if rt['sr_require_near'] else 'OFF'}</b>\n"
+        f"• Бектест (Lab): <b>{src_lbl} {rt['bt_days']}д</b> · видалення слабких <b>&lt;{rt['prune_threshold'] * 100:.0f}%</b> (≥{rt['prune_min_trades']} угод)\n"
+        f"• Захист: авто-вимкнення <b>&lt;{rt['wr_threshold'] * 100:.0f}%</b> · охолодження пари після 2 LOSS · новини <b>±{rt['news_blackout_mins']} хв (ON)</b>"
     )
 
 
@@ -1262,7 +1319,14 @@ def _build_radar_screener():
                 return None
             sig_prev = preview_pair_signals(pair_name, frames, now, dict(strategies_status), pair_enabled=database.get_pair_strategy_status)
             cs, ps = len(sig_prev.get("call_strats") or []), len(sig_prev.get("put_strats") or [])
-            votes = f"{cs}🟢/{ps}🔴" if (cs or ps) else ""
+            if cs > ps and cs > 0:
+                votes = f"{cs} за CALL"
+            elif ps > cs and ps > 0:
+                votes = f"{ps} за PUT"
+            elif cs or ps:
+                votes = f"{cs} CALL / {ps} PUT"
+            else:
+                votes = ""
             rd = sr_plan.get("readiness", "WAIT")
             rd_rank = 2 if rd == "GO" else (1 if rd == "NEAR" else 0)
             dist_atr = sr_plan.get("best_dist_atr")
@@ -1272,6 +1336,7 @@ def _build_radar_screener():
                 "readiness": rd,
                 "dir": sr_plan.get("recommended_direction"),
                 "dist_atr": dist_atr,
+                "dist_pts": sr_plan.get("best_dist_pts"),
                 "chop": diag.get("chop") or 50.0,
                 "adx": diag.get("adx") or 20.0,
                 "votes": votes,
@@ -1285,7 +1350,7 @@ def _build_radar_screener():
             if res is not None:
                 results.append(res)
     results.sort(key=lambda x: x["score"], reverse=True)
-    return radar_screener_text(results)
+    return radar_screener_text(results), results
 
 
 def start(update, context):
@@ -1557,7 +1622,16 @@ def handle_callback(update, context):
     elif action == "check_screener":
         msg_id = query.message.message_id
         _safe_edit(query, "🔥 Сканую всі 21 пару для Скринера (S/R + режим + передсигнал)…", parse_mode="HTML")
-        threading.Thread(target=lambda: bot.edit_message_text(chat_id=chat_id, message_id=msg_id, text=_build_radar_screener(), parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Оновити скринер", callback_data="check_screener")], [InlineKeyboardButton("⬅️ До пар", callback_data="check_menu"), InlineKeyboardButton("🏠 Меню", callback_data="main_menu")]])), daemon=True).start()
+        def _run_scr():
+            scr_text, scr_items = _build_radar_screener()
+            rows = []
+            quick = [InlineKeyboardButton(f"🔍 {it['pair']}", callback_data=f"check_go|{it['pair']}") for it in (scr_items or [])[:5]]
+            for i in range(0, len(quick), 3):
+                rows.append(quick[i : i + 3])
+            rows.append([InlineKeyboardButton("🔄 Оновити скринер", callback_data="check_screener")])
+            rows.append([InlineKeyboardButton("⬅️ До пар", callback_data="check_menu"), InlineKeyboardButton("🏠 Меню", callback_data="main_menu")])
+            bot.edit_message_text(chat_id=chat_id, message_id=msg_id, text=scr_text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows))
+        threading.Thread(target=_run_scr, daemon=True).start()
     elif action == "check_go" and len(parts) == 2 and parts[1] in PAIRS_MAP:
         pair, msg_id = parts[1], query.message.message_id
         _safe_edit(query, f"🔍 Завантажую Радар та S/R для <b>{html.escape(pair)}</b>…", parse_mode="HTML")
@@ -1659,18 +1733,20 @@ def handle_callback(update, context):
             ok = database.clear_all_stats()
             _safe_edit(query, "🧹 <b>Статистику очищено.</b>" if ok else "❌ Помилка.", parse_mode="HTML", reply_markup=stats_keyboard())
         elif action == "db_reset_ask":
-            _safe_edit(query, "🚨 <b>ПОВНЕ ОБНУЛЕННЯ БОТА ДО СТАНУ GITHUB</b>\nОчистить БД, видалені стратегії та конфіг.", parse_mode="HTML", reply_markup=db_reset_confirm_keyboard())
+            _safe_edit(query, "♻️ <b>ПОВНЕ ОЧИЩЕННЯ БОТА (ВСІ СТРАТЕГІЇ АКТИВНІ)</b>\nОчистить БД, старі блокування й відновить усі видалені стратегії як активні, щоб ви могли провести чистий бектест (Lab) і відсів.", parse_mode="HTML", reply_markup=db_reset_confirm_keyboard())
         elif action == "db_reset_confirm":
             try:
                 res = db_reset.reset_database_and_config(STRATEGIES_CONFIG_FILE, reset_config=True)
                 with _CFG_LOCK:
                     strategies_status.clear()
                     strategies_status.update(load_all_strategy_config(STRATEGIES_CONFIG_FILE))
+                    _PAIR_LOSS_STREAK.clear()
+                    _PAIR_COOLDOWN_UNTIL.clear()
                 AUTO_SCAN_CHATS.clear()
                 signal_gate.reset()
                 anti_tilt.reset()
                 meta_filter.reset()
-                _safe_edit(query, f"✅ <b>БД і конфіг обнулено.</b> Таблиці: <code>{html.escape(', '.join(res.get('tables') or []))}</code>", parse_mode="HTML", reply_markup=inline_main_keyboard(chat_id))
+                _safe_edit(query, f"✅ <b>Повне очищення виконано.</b> Усі {len(STRATEGIES_META)} стратегій активні — тепер можете налаштувати й запустити <b>🔬 Бектест (Lab)</b>.", parse_mode="HTML", reply_markup=lab_settings_keyboard())
             except Exception as e:
                 _safe_edit(query, f"❌ Помилка: {html.escape(str(e)[:120])}", parse_mode="HTML", reply_markup=settings_menu_keyboard())
         elif action == "settings":
@@ -1703,7 +1779,7 @@ def handle_callback(update, context):
         elif action == "set_prune" and len(parts) == 2:
             val = max(0.30, min(0.70, float(parts[1]) / 100.0))
             database.set_bot_setting("prune_threshold", f"{val:.2f}")
-            _safe_edit(query, f"🧹 Поріг відсіву оновлено: <b>{val * 100:.0f}%</b>", parse_mode="HTML", reply_markup=thresholds_keyboard())
+            _safe_edit(query, f"🧹 Поріг відсіву/видалення після бектесту: <b>&lt;{val * 100:.0f}%</b>", parse_mode="HTML", reply_markup=lab_settings_keyboard())
         elif action == "set_mintr" and len(parts) == 2:
             val = max(5, min(200, int(parts[1])))
             database.set_bot_setting("prune_min_trades", str(val))
