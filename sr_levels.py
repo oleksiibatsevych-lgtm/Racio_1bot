@@ -403,7 +403,7 @@ def analyze_pair_sr(
                 and htf_aligned_dir != "FLAT"
                 and ((htf_aligned_dir == "UP" and chosen["side"] == "PUT") or (htf_aligned_dir == "DOWN" and chosen["side"] == "CALL"))
             )
-            if room_atr_val < 1.2:
+            if round(room_atr_val, 1) < 1.2:
                 action_dir = "WAIT"
                 readiness = "WAIT"
                 setup_desc = f"Тісний канал: до протилежної стіни лише {room_atr_val:.1f} ATR"
@@ -464,7 +464,7 @@ def analyze_pair_sr(
         "setup_desc": setup_desc,
         "best_dist_atr": round(chosen["dist_atr"], 2) if chosen else None,
         "best_dist_pts": round(chosen["dist_pts"], 1) if chosen else None,
-        "room_label": ("достатньо простору" if (room_atr_val is not None and room_atr_val >= 1.5) else ("середній запас" if (room_atr_val is not None and room_atr_val >= 1.2) else "тісний коридор")),
+        "room_label": ("достатньо простору" if (room_atr_val is not None and round(room_atr_val, 1) >= 1.5) else ("середній запас" if (room_atr_val is not None and round(room_atr_val, 1) >= 1.2) else "тісний коридор")),
         "call_target": {
             "price": _entry_for(best_call["level"]["price"], "CALL", best_call["scope"]),
             "exp": _suggest_expiry(best_call["scope"], vol_ratio),

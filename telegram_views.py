@@ -413,40 +413,60 @@ def history_text(rows):
     return "\n".join(lines) if rows else lines[0] + "\nЗавершених угод немає."
 
 
-def pair_radar_text(diag: dict, news_status: tuple[bool, str], upcoming_news: list, live_rows: list, bt_rows: list, live_price: float | None = None, payout: float = PAYOUT, wr_threshold: float = AUTO_DISABLE_WR_THRESHOLD, sr_plan: dict | None = None, signal_preview: dict | None = None, feed_tag: str | None = None) -> str:
+def _human_strat_name(sk: str) -> str:
+    return (STRATEGIES_META.get(sk) or {}).get("title") or sk
+
+
+def _dir_label_ua(sig: str) -> str:
+    return "🟢 ВГОРУ (CALL ↑)" if str(sig).upper() == "CALL" else "🔴 ВНИЗ (PUT ↓)"
+
+
+def pair_radar_text(diag: dict, news_status: tuple[bool, str], upcoming_news: list, live_rows: list, bt_rows: list, live_price: float | None = None, payout: float = PAYOUT, wr_threshold: float = AUTO_DISABLE_WR_THRESHOLD, sr_plan: dict | None = None, signal_preview: dict | None = None, feed_tag: str | None = None, tz_name: str = "Europe/Kyiv") -> str:
     pair = diag["pair"]
     price = live_price or diag.get("price")
     p_str = format_price(price, pair) if price else "—"
-    chop_s = f"{diag['chop']:.1f}" if diag.get("chop") is not None else "—"
-    adx_s = f"{diag['adx']:.1f}" if diag.get("adx") is not None else "—"
-    rsi_s = f"{diag['rsi14']:.1f}" if diag.get("rsi14") is not None else "—"
-    vr_s = f"{diag['vol_ratio']:.2f}x" if diag.get("vol_ratio") is not None else "—"
     chop_v = diag.get("chop") or 50.0
     adx_v = diag.get("adx") or 20.0
     vr_v = diag.get("vol_ratio") or 1.0
-    regime_desc = "Коридор (флет)" if chop_v >= 48 else ("Сильний тренд" if adx_v >= 25 else "Помірний тренд")
-    vol_desc = "Млявий рух" if vr_v < 0.45 else ("Підвищена волатильність" if vr_v > 1.8 else "Нормальна волатильність")
+    rsi_v = diag.get("rsi14")
+    regime_desc = "Коридор (ціна ходить між межами)" if chop_v >= 48 else ("Сильний тренд" if adx_v >= 25 else "Помірний рух за трендом")
+    vol_desc = "спокійний темп" if vr_v < 0.45 else ("активний різкий ринок" if vr_v > 1.8 else "нормальна активність")
+    rsi_note = ""
+    if rsi_v is not None:
+        if rsi_v >= 70:
+            rsi_note = " · перекуплена (високо)"
+        elif rsi_v <= 30:
+            rsi_note = " · перепродана (низько)"
     news_bad, news_reason = news_status
     news_line = f"⛔ {html.escape(news_reason)}" if news_bad else "🟢 Спокійно"
     sess_raw = diag.get("session", "Other")
     sess_disp = SESSION_LABELS.get(sess_raw, sess_raw)
 
     readiness = (sr_plan or {}).get("readiness", "WAIT")
+    rec_dir = (sr_plan or {}).get("recommended_direction", "WAIT")
+    rec_price = (sr_plan or {}).get("recommended_price")
+    rec_exp = (sr_plan or {}).get("recommended_exp", 10)
+
     if news_bad:
         light = "🔴 КАРАНТИН НОВИН"
-    elif readiness == "GO":
+        action_line = "👉 <b>Дія:</b> Не заходимо — зараз виходять важливі новини."
+    elif readiness == "GO" and rec_dir in ("CALL", "PUT") and rec_price is not None:
         light = "🟢 ГОТОВА ДО ВХОДУ"
-    elif readiness == "NEAR":
+        action_line = f"👉 <b>Дія:</b> Вхід <b>{_dir_label_ua(rec_dir)}</b> біля <b>{format_price(rec_price, pair)}</b> · Експірація <b>{rec_exp} хв</b>"
+    elif readiness == "NEAR" and rec_dir in ("CALL", "PUT") and rec_price is not None:
         light = "🟡 ПІДХІД ДО РІВНЯ"
+        action_line = f"👉 <b>Дія:</b> Готуємось <b>{_dir_label_ua(rec_dir)}</b> — чекаємо ціну біля <b>{format_price(rec_price, pair)}</b>"
     else:
         light = "⚪ ОЧІКУВАННЯ (середина)"
+        action_line = "👉 <b>Дія:</b> Зараз чекаємо — хорошої точки входу ще немає."
 
     feed_part = f" ({html.escape(feed_tag)})" if feed_tag else ""
     lines = [
         f"🔍 <b>Радар {html.escape(pair)}</b> · {light}",
+        action_line,
         f"💲 Ціна: <b>{p_str}</b>{feed_part} · Сесія: <b>{html.escape(sess_disp)}</b>",
-        f"🧭 <b>Ринок:</b> {regime_desc} · {vol_desc} · Новини: {news_line}",
-        f"   <i>15m {diag.get('trend_15m', '—')} | 60m {diag.get('trend_60m', '—')} · (CHOP {chop_s}, ADX {adx_s}, RSI {rsi_s}, Vol {vr_s})</i>",
+        f"🧭 <b>Ринок:</b> {regime_desc}, {vol_desc}{rsi_note} · Новини: {news_line}",
+        f"   <i>Старший напрямок: 15 хв {diag.get('trend_15m', '—')} | 1 год {diag.get('trend_60m', '—')}</i>",
         f"⚙️ Стратегій у роботі: <b>{diag['checked']}</b> (глоб.вимк: {diag['off_global']}, пара: {diag['off_pair']}, пауза: {diag.get('muted', 0)})",
     ]
     if sr_plan and sr_plan.get("ok"):
@@ -467,19 +487,17 @@ def pair_radar_text(diag: dict, news_status: tuple[bool, str], upcoming_news: li
             room_lbl = (sr_plan or {}).get("room_label", "")
             room_txt = f" · Вільно: <b>{room_atr:.1f} ATR</b> ({room_lbl})" if room_atr is not None else ""
             lines.append(f"  📏 Канал: Підтр. [{gauge}] Опір (<b>{pos_pct:.0f}%</b>){room_txt}")
-        rec_dir, rec_price, rec_exp = sr_plan.get("recommended_direction", "WAIT"), sr_plan.get("recommended_price"), sr_plan.get("recommended_exp", 10)
         scope_ua = "Глобальний рівень" if sr_plan.get("recommended_scope") == "GLOBAL" else "Локальний рівень"
         if rec_dir in ("CALL", "PUT") and rec_price is not None:
-            dir_badge = "🟢 CALL ↑" if rec_dir == "CALL" else "🔴 PUT ↓"
-            lines.append(f"🎯 <b>Торговий план ({scope_ua}):</b> {dir_badge}\n  📍 Реком. ціна входу: <b>{format_price(rec_price, pair)}</b>\n  ⏳ <b>ЕКСПІРАЦІЯ: {rec_exp} ХВ</b>\n  <i>{html.escape(sr_plan.get('setup_desc', ''))}</i>")
+            lines.append(f"🎯 <b>Торговий план ({scope_ua}):</b> {_dir_label_ua(rec_dir)}\n  📍 Орієнтир входу: <b>{format_price(rec_price, pair)}</b>\n  ⏳ <b>ЕКСПІРАЦІЯ: {rec_exp} ХВ</b>\n  <i>{html.escape(sr_plan.get('setup_desc', ''))}</i>")
         else:
             lines.append(f"⏳ <b>Сценарій:</b> {html.escape(sr_plan.get('setup_desc', 'Очікування підходу до рівня'))}")
             if sr_plan.get("call_target"):
                 ct = sr_plan["call_target"]
-                lines.append(f"  🟢 CALL від <b>{format_price(ct['price'], pair)}</b> · Експ. <b>{ct['exp']} ХВ</b>")
+                lines.append(f"  🟢 ВГОРУ (CALL ↑) від <b>{format_price(ct['price'], pair)}</b> · Експ. <b>{ct['exp']} ХВ</b>")
             if sr_plan.get("put_target"):
                 pt = sr_plan["put_target"]
-                lines.append(f"  🔴 PUT від <b>{format_price(pt['price'], pair)}</b> · Експ. <b>{pt['exp']} ХВ</b>")
+                lines.append(f"  🔴 ВНИЗ (PUT ↓) від <b>{format_price(pt['price'], pair)}</b> · Експ. <b>{pt['exp']} ХВ</b>")
 
     if signal_preview:
         cs = signal_preview.get("call_strats") or []
@@ -488,29 +506,38 @@ def pair_radar_text(diag: dict, news_status: tuple[bool, str], upcoming_news: li
         if cs or ps or nn:
             lines.append("\n📡 <b>Хто підтверджує зараз:</b>")
             if cs:
-                lines.append(f"  🟢 За CALL ↑ ({len(cs)}): <code>{html.escape(', '.join(cs[:5]))}</code>")
+                cs_names = ", ".join(html.escape(_human_strat_name(s)) for s in cs[:4])
+                lines.append(f"  🟢 За ВГОРУ (CALL ↑) ({len(cs)}): {cs_names}")
             if ps:
-                lines.append(f"  🔴 За PUT ↓ ({len(ps)}): <code>{html.escape(', '.join(ps[:5]))}</code>")
+                ps_names = ", ".join(html.escape(_human_strat_name(s)) for s in ps[:4])
+                lines.append(f"  🔴 За ВНИЗ (PUT ↓) ({len(ps)}): {ps_names}")
             if nn:
                 lines.append(f"  ⚡ Зона: {html.escape(' · '.join(nn))}")
         else:
             lines.append("\n📡 <b>Хто підтверджує зараз:</b> індикатори ще чекають точку входу.")
 
     if upcoming_news:
-        lines.append("\n<b>🗓 Найближчі події (High):</b>")
+        tz_label, tz_obj = get_tz_info(tz_name)
+        lines.append(f"\n<b>🗓 Найближчі події (High · {html.escape(tz_label)}):</b>")
         for ev in upcoming_news[:3]:
-            lines.append(f"  • {ev['dt']:%H:%M} UTC ({ev['country']}): {html.escape(ev['title'])}")
+            ev_local = utc_datetime(ev["dt"]).astimezone(tz_obj)
+            lines.append(f"  • {ev_local:%H:%M} {html.escape(tz_label)} ({ev['country']}): {html.escape(ev['title'])}")
     if live_rows:
         lw, lt = sum(int(r.get("wins") or 0) for r in live_rows), sum(int(r.get("total") or 0) for r in live_rows)
         if lt:
             lines.append(f"\n📈 <b>Жива статистика пари:</b> {wr_badge(lw, lt, payout, wr_threshold)} {lw / lt * 100:.1f}% ({lw}✅/{lt - lw}❌)")
     if bt_rows:
-        top_bt = sorted(bt_rows, key=lambda r: (float(r.get("win_rate") or 0.0), int(r.get("total") or 0)), reverse=True)[:5]
+        top_bt = sorted(
+            bt_rows,
+            key=lambda r: (int(r.get("total") or 0) >= 10, float(r.get("win_rate") or 0.0), int(r.get("total") or 0)),
+            reverse=True,
+        )[:5]
         lines.append("\n<b>🧪 Топ стратегій за бектестом:</b>")
         for r in top_bt:
             bw, bt = int(r.get("wins") or 0), int(r.get("total") or 0)
             if bt:
-                lines.append(f"  {wr_badge(bw, bt, payout, wr_threshold)} <code>{html.escape(r['strategy_key'])}</code> — {bw / bt * 100:.1f}% ({bw}/{bt})")
+                sname = _human_strat_name(r["strategy_key"])
+                lines.append(f"  {wr_badge(bw, bt, payout, wr_threshold)} {html.escape(sname)} — {bw / bt * 100:.1f}% ({bw}/{bt})")
     return "\n".join(lines)
 
 
@@ -529,7 +556,8 @@ def radar_screener_text(items: list[dict]) -> str:
     lines = ["🔥 <b>Скринер пар · Найкращі ситуації зараз</b>"]
     for idx, it in enumerate(items[:8], 1):
         ico = "🟢" if it["readiness"] == "GO" else ("🟡" if it["readiness"] == "NEAR" else "⚪")
-        dir_s = (" → <b>CALL ↑</b>" if it.get("dir") == "CALL" else (" → <b>PUT ↓</b>" if it.get("dir") == "PUT" else ""))
+        dir_s = (" → <b>ВГОРУ (CALL ↑)</b>" if it.get("dir") == "CALL" else (" → <b>ВНИЗ (PUT ↓)</b>" if it.get("dir") == "PUT" else ""))
+        exp_s = f" · ~{int(it['exp'])} хв" if it.get("exp") else ""
         pts = it.get("dist_pts")
         if pts is not None:
             dist_s = f" · до рівня ~{pts:.0f} пт"
@@ -540,7 +568,7 @@ def radar_screener_text(items: list[dict]) -> str:
         mkt = "Коридор" if it.get("chop", 50) >= 48 else "Тренд"
         votes_s = f" · 📡 {it['votes']}" if it.get("votes") else ""
         lines.append(
-            f"{idx}. {ico} <b>{html.escape(it['pair'])}</b>{dir_s}{dist_s} ({mkt}){votes_s}\n"
+            f"{idx}. {ico} <b>{html.escape(it['pair'])}</b>{dir_s}{exp_s}{dist_s} ({mkt}){votes_s}\n"
             f"   <i>{html.escape(it['desc'])}</i>"
         )
     return "\n".join(lines)

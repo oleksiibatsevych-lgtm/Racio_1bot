@@ -77,6 +77,8 @@ class AIAdvisor:
         self._cooldown = {}
         self.last_status = "ще не викликався"
         self._client = None
+        self._chat_lock = threading.Lock()
+        self._chat_histories = {}
 
         if self.api_key:
             if HAS_NEW_GENAI:
@@ -142,7 +144,7 @@ class AIAdvisor:
             logger.warning(f"OpenRouter fallback помилка: {e}")
         return None
 
-    def _generate_text(self, prompt: str) -> str:
+    def _generate_text(self, prompt: str, max_tokens: int = 420) -> str:
         if not self.rate.try_acquire():
             self.last_status = "rate_limited_local"
             return "⚠️ Ліміт запитів ШІ на хвилину вичерпано, спробуйте пізніше."
@@ -155,7 +157,7 @@ class AIAdvisor:
                     continue
                 try:
                     if HAS_NEW_GENAI and self._client is not None:
-                        cfg_kwargs = {"max_output_tokens": 360}
+                        cfg_kwargs = {"max_output_tokens": max_tokens}
                         if hasattr(genai_types, "ThinkingConfig") and model_name.startswith("gemini-3"):
                             cfg_kwargs["thinking_config"] = genai_types.ThinkingConfig(thinking_level="LOW")
                         response = self._client.models.generate_content(
@@ -182,6 +184,39 @@ class AIAdvisor:
             return or_reply
 
         return "⚠️ Не вдалося отримати звіт від ШІ: " + ("; ".join(reasons[:3]) or "ШІ не налаштовано")
+
+    def _generate_multimodal(self, prompt: str, img_bytes: bytes, mime_type: str = "image/jpeg", max_tokens: int = 520) -> str:
+        if not self.api_key or not (HAS_NEW_GENAI and self._client is not None):
+            return "⚠️ Аналіз скріншотів потребує активного GEMINI_API_KEY та google-genai."
+        if not self.rate.try_acquire():
+            self.last_status = "rate_limited_local"
+            return "⚠️ Ліміт запитів ШІ на хвилину вичерпано, спробуйте за хвилину."
+
+        reasons = []
+        img_part = genai_types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
+        for model_name in self.get_available_models():
+            if self._cooldown.get(model_name, 0) > time.time():
+                reasons.append(f"{model_name}: охолодження")
+                continue
+            try:
+                cfg_kwargs = {"max_output_tokens": max_tokens}
+                if hasattr(genai_types, "ThinkingConfig") and model_name.startswith("gemini-3"):
+                    cfg_kwargs["thinking_config"] = genai_types.ThinkingConfig(thinking_level="LOW")
+                response = self._client.models.generate_content(
+                    model=model_name,
+                    contents=[prompt, img_part],
+                    config=genai_types.GenerateContentConfig(**cfg_kwargs),
+                )
+                text = getattr(response, "text", None)
+                if text:
+                    self.last_status = f"OK ({model_name})"
+                    return text.strip()
+            except Exception as e:
+                code, human, cool = classify_error(e)
+                self._cooldown[model_name] = time.time() + cool
+                reasons.append(f"{model_name}: {human}")
+                self.last_status = f"err:{code}:{model_name}"
+        return "⚠️ Не вдалося проаналізувати скріншот: " + ("; ".join(reasons[:3]) or "помилка моделі")
 
     def evaluate_closed_trade(self, sig_data: dict) -> str:
         if (not self.api_key and not (self.openrouter_key and self.openrouter_model)) or not sig_data:
@@ -242,6 +277,73 @@ class AIAdvisor:
             "3) практичні рекомендації для налаштування фільтрів без перенавчання."
         )
         return self._generate_text(prompt)
+
+
+    def chat_with_context(self, chat_id, user_text: str, bot_context: str = "") -> str:
+        if not self.api_key and not (self.openrouter_key and self.openrouter_model):
+            return "⚠️ ШІ-помічник зараз вимкнений (не задано GEMINI_API_KEY)."
+        with self._chat_lock:
+            hist = list(self._chat_histories.get(chat_id, []))
+        hist_block = ""
+        if hist:
+            hist_block = "Попередній діалог:\n" + "\n".join(f"{r}: {t}" for r, t in hist[-6:]) + "\n\n"
+        ctx_block = f"Поточний контекст із бота:\n{bot_context}\n\n" if bot_context else ""
+        prompt = (
+            "Ти — дружній, тверезий ШІ-помічник і коуч із трейдингу в Telegram-боті Racio_1bot (бінарні опціони / FX).\n"
+            "Відповідай простою українською мовою без складного жаргону (4–6 коротких речень або стислих пунктів).\n"
+            "Правила:\n"
+            "1) Якщо користувач нервує, злиться або хоче відігратися після мінусів — працюй як анти-тілт психолог: "
+            "підтримай, нагадай не подвоювати ставку (без мартінгейлу) і запропонуй коротку паузу.\n"
+            "2) Спирайся лише на факти з контексту бота, не вигадуй цін або гарантованого прибутку.\n"
+            "3) Якщо питання про торгові поняття (рівні, експірація, коридор, тренд) — пояснюй як для новачка.\n\n"
+            f"{ctx_block}{hist_block}"
+            f"Користувач пише: {user_text.strip()}"
+        )
+        reply = self._generate_text(prompt, max_tokens=480)
+        if not reply.startswith("⚠️"):
+            with self._chat_lock:
+                dq = self._chat_histories.setdefault(chat_id, deque(maxlen=6))
+                dq.append(("Користувач", user_text.strip()[:300]))
+                dq.append(("ШІ", reply[:450]))
+        return reply
+
+    def analyze_chart_image(self, img_bytes: bytes, caption: str = "", radar_context: str = "") -> str:
+        cap_block = f"Коментар користувача до скріншоту: {caption.strip()}\n" if caption and caption.strip() else ""
+        rad_block = f"\nЖиві дані з Радару бота (обов'язково врахуй у висновку):\n{radar_context}\n" if radar_context else ""
+        prompt = (
+            "Проаналізуй скріншот графіка з телефону для торгівлі бінарними опціонами / FX.\n"
+            "Відповідай українською мовою, максимально зрозуміло для новачка, структуровано й коротко:\n"
+            "👉 Дія: ВГОРУ (CALL ↑) або ВНИЗ (PUT ↓) або ЧЕКАТИ (якщо входу немає)\n"
+            "⏳ Орієнтовна експірація: (вкажи час залежно від таймфрейму на графіку, або «—» якщо ЧЕКАТИ)\n"
+            "📌 Чому саме так: (2–3 короткі пункти: загальний тренд, форма останніх свічок, рівні підтримки/опору чи індикатори на скріні)\n"
+            "⚠️ Ризики: (на що звернути увагу: вузький коридор, новини з Радару, вхід проти тренду тощо)\n\n"
+            "Правила: не обіцяй 100% результату; якщо на графіку хаос або нечітка картина — чесно радь ЧЕКАТИ.\n"
+            f"{cap_block}{rad_block}"
+        )
+        return self._generate_multimodal(prompt, img_bytes, mime_type="image/jpeg", max_tokens=540)
+
+    def anti_tilt_coach(self, pair_name: str, streak: int, today_stats: str = "") -> str:
+        if not self.api_key and not (self.openrouter_key and self.openrouter_model):
+            return "Зроби невелику паузу, попий води й не намагайся одразу відігратися збільшенням суми."
+        prompt = (
+            f"Користувач щойно отримав {streak} мінуси поспіль по парі {pair_name}, бот поставив пару на паузу.\n"
+            f"Статистика за сьогодні: {today_stats or 'немає даних'}.\n"
+            "Напиши 2–3 короткі, спокійні підтримуючі речення українською: нагадай не відігруватися, не підвищувати ставку і спокійно перечекати охолодження."
+        )
+        res = self._generate_text(prompt, max_tokens=200)
+        if res.startswith("⚠️"):
+            return "Зроби паузу 15–30 хв, не подвоюй ставку та не намагайся одразу відігратися — ринок нікуди не втече."
+        return res
+
+    def explain_radar_simple(self, pair_name: str, radar_text: str) -> str:
+        if not self.api_key and not (self.openrouter_key and self.openrouter_model):
+            return "⚠️ ШІ зараз вимкнений (не задано GEMINI_API_KEY)."
+        prompt = (
+            f"Переклади дані Радару по парі {pair_name} на просту людську мову для новачка (3–4 короткі речення українською).\n"
+            "Поясни: 1) що зараз робить ціна, 2) чому бот радить заходити або чекати, 3) де головний ризик.\n"
+            f"Дані Радару:\n{radar_text}"
+        )
+        return self._generate_text(prompt, max_tokens=320)
 
 
 ai_advisor_instance = AIAdvisor()

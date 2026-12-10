@@ -108,7 +108,7 @@ from telegram_views import (
     time_stats_text,
     wr_line,
 )
-from trading_sessions import SUPPORTED_TIMEZONES, next_daily_report, period_start, session_allowed, utc_datetime
+from trading_sessions import SUPPORTED_TIMEZONES, next_daily_report, period_start, session_allowed, session_name, utc_datetime
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -132,8 +132,25 @@ def _is_pair_cooled_down(pair_name: str):
     return False, 0
 
 
+def _today_stats_line(chat_id) -> str:
+    try:
+        rows = database.get_chat_signals(chat_id, since=period_start("today", get_utc_now()))
+        dec = [r for r in (rows or []) if r.get("status") == "CLOSED" and r.get("result") in ("WIN", "LOSS")]
+        if not dec:
+            return "ще немає закритих угод сьогодні"
+        w = sum(1 for r in dec if r["result"] == "WIN")
+        l = len(dec) - w
+        return f"{w} WIN / {l} LOSS ({w / len(dec) * 100:.0f}% WR)"
+    except Exception:
+        return "невідомо"
+
+
 def _record_pair_outcome(pair_name: str, result: str, chat_id=None):
     key = normalize_pair_name(pair_name)
+    rt = _get_runtime_settings()
+    limit = int(rt.get("loss_cooldown_limit", 2))
+    cd_mins = int(rt.get("loss_cooldown_mins", 30))
+    triggered_streak = 0
     with _CFG_LOCK:
         if result == "WIN":
             _PAIR_LOSS_STREAK[key] = 0
@@ -141,14 +158,42 @@ def _record_pair_outcome(pair_name: str, result: str, chat_id=None):
         if result == "LOSS":
             streak = int(_PAIR_LOSS_STREAK.get(key, 0)) + 1
             _PAIR_LOSS_STREAK[key] = streak
-            if streak >= 2:
+            if limit > 0 and streak >= limit:
                 _PAIR_LOSS_STREAK[key] = 0
-                _PAIR_COOLDOWN_UNTIL[key] = get_utc_now() + timedelta(minutes=30)
-                if chat_id and bot is not None:
-                    try:
-                        bot.send_message(chat_id=chat_id, text=f"⏸ <b>Охолодження пари {html.escape(key)}:</b> 2 LOSS поспіль → пауза на 30 хв.", parse_mode="HTML")
-                    except Exception:
-                        pass
+                _PAIR_COOLDOWN_UNTIL[key] = get_utc_now() + timedelta(minutes=cd_mins)
+                triggered_streak = streak
+    if triggered_streak and chat_id and bot is not None:
+        try:
+            bot.send_message(chat_id=chat_id, text=f"⏸ <b>Охолодження пари {html.escape(key)}:</b> {triggered_streak} LOSS поспіль → пауза на {cd_mins} хв.", parse_mode="HTML")
+        except Exception:
+            pass
+        if rt.get("ai_mode", "on") != "off" and (ai_advisor_instance.api_key or ai_advisor_instance.openrouter_key):
+            def _send_tilt_coach():
+                try:
+                    msg = ai_advisor_instance.anti_tilt_coach(key, triggered_streak, _today_stats_line(chat_id))
+                    bot.send_message(chat_id=chat_id, text=f"🧠 <b>Порада коуча:</b> {html.escape(msg)}", parse_mode="HTML")
+                except Exception:
+                    pass
+            threading.Thread(target=_send_tilt_coach, daemon=True).start()
+
+
+SETTINGS_PRESETS = {
+    "conservative": {"label": "🛡 Консерв.", "min_confidence": 68, "sr_require_near": True, "conflict_mode": "MAJ", "confluence_threshold": 2.5},
+    "balanced": {"label": "⚖️ Збаланс.", "min_confidence": 62, "sr_require_near": False, "conflict_mode": "MAJ", "confluence_threshold": 2.0},
+    "active": {"label": "⚡ Активний", "min_confidence": 56, "sr_require_near": False, "conflict_mode": "MAJ", "confluence_threshold": 1.5},
+}
+
+
+def _detect_preset(rt: dict) -> str | None:
+    for pk, p in SETTINGS_PRESETS.items():
+        if (
+            int(rt.get("min_confidence", 0)) == p["min_confidence"]
+            and bool(rt.get("sr_require_near", False)) == p["sr_require_near"]
+            and str(rt.get("conflict_mode", "")) == p["conflict_mode"]
+            and abs(float(rt.get("confluence_threshold", 0.0)) - p["confluence_threshold"]) < 0.05
+        ):
+            return pk
+    return None
 
 
 def _get_runtime_settings():
@@ -166,6 +211,10 @@ def _get_runtime_settings():
         "timezone": str(DEFAULT_TIMEZONE),
         "min_confidence": int(MIN_CONFIDENCE_PCT),
         "sr_require_near": bool(SR_REQUIRE_NEAR),
+        "autoscan_schedule": "24_5",
+        "loss_cooldown_limit": 2,
+        "loss_cooldown_mins": 30,
+        "ai_mode": "on",
     }
     try:
         raw = database.get_all_bot_settings()
@@ -197,6 +246,14 @@ def _get_runtime_settings():
             defaults["min_confidence"] = max(0, min(90, int(float(raw["min_confidence"]))))
         if "sr_require_near" in raw:
             defaults["sr_require_near"] = str(raw["sr_require_near"]).lower() in ("1", "true", "yes")
+        if raw.get("autoscan_schedule") in ("24_5", "active_sessions"):
+            defaults["autoscan_schedule"] = raw["autoscan_schedule"]
+        if "loss_cooldown_limit" in raw:
+            defaults["loss_cooldown_limit"] = max(0, min(5, int(float(raw["loss_cooldown_limit"]))))
+        if "loss_cooldown_mins" in raw:
+            defaults["loss_cooldown_mins"] = max(5, min(180, int(float(raw["loss_cooldown_mins"]))))
+        if raw.get("ai_mode") in ("on", "antitilt", "off"):
+            defaults["ai_mode"] = raw["ai_mode"]
     except Exception:
         pass
     return defaults
@@ -452,6 +509,10 @@ def start_auto_scanner_loop():
         while True:
             try:
                 if AUTO_SCAN_CHATS:
+                    rt_as = _get_runtime_settings()
+                    if rt_as.get("autoscan_schedule") == "active_sessions" and session_name(get_utc_now()) not in ("London", "Overlap", "NY"):
+                        time.sleep(max(1.0, 63.0 - (time.time() % 60)))
+                        continue
                     tilt_ok, tilt_reason = anti_tilt.check(database.get_recent_closed_signals)
                     if not tilt_ok:
                         if tilt_reason.startswith("Anti-Tilt:"):
@@ -877,7 +938,7 @@ def analyze_single_pair_report(chat_id, pair_name, ticker_finnhub):
 def main_keyboard(chat_id):
     return ReplyKeyboardMarkup([
         [KeyboardButton("📡 Сигнал зараз"), KeyboardButton("🤖 Автоскан ON" if chat_id in AUTO_SCAN_CHATS else "🤖 Автоскан OFF")],
-        [KeyboardButton("⏳ Активні угоди"), KeyboardButton("📜 Історія")],
+        [KeyboardButton("🔥 Скринер пар"), KeyboardButton("🔍 Радар пари")],
         [KeyboardButton("📊 Статистика"), KeyboardButton("🧪 Бектест")],
         [KeyboardButton("🎛 Налаштування"), KeyboardButton("⚙️ Стратегії")],
     ], resize_keyboard=True)
@@ -969,17 +1030,32 @@ def backtest_keyboard(mode="all", rt=None):
 def settings_menu_keyboard(rt=None):
     rt = rt or _get_runtime_settings()
     wr_pct, pr_pct = int(round(rt["wr_threshold"] * 100)), int(round(rt["prune_threshold"] * 100))
-    tz_lbl = SUPPORTED_TIMEZONES.get(rt["timezone"], ("Київ",))[0]
     src_lbl = "Dukascopy" if rt["bt_source"] == "dukascopy" else "Yahoo"
+    cur_preset = _detect_preset(rt)
+    preset_row = [
+        InlineKeyboardButton((f"• {p['label']} •" if cur_preset == pk else p["label"]), callback_data=f"set_preset|{pk}")
+        for pk, p in SETTINGS_PRESETS.items()
+    ]
+    ai_lbl = {"on": "Увімк", "antitilt": "Анти-тілт", "off": "Вимк"}.get(rt.get("ai_mode", "on"), "Увімк")
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(f"🎯 Якість сигналів: ≥{rt['min_confidence']}% · Магніт {'ON' if rt['sr_require_near'] else 'OFF'}", callback_data="settings|selection")],
-        [InlineKeyboardButton(f"🧩 Збіг стратегій: {rt['conflict_mode']} · ≥{rt['confluence_threshold']:.1f}", callback_data="settings|confluence")],
-        [InlineKeyboardButton(f"🔬 Бектест і відбір: {src_lbl} {rt['bt_days']}д · <{pr_pct}%", callback_data="settings|lab")],
-        [InlineKeyboardButton(f"🛡 Авто-вимкнення WR: <{wr_pct}%", callback_data="settings|thresholds"), InlineKeyboardButton(f"⏱ Експірація: {rt['expiry_mode']}", callback_data="settings|expiry")],
-        [InlineKeyboardButton(f"🌐 Сесії, Режим і Новини (±{rt['news_blackout_mins']}хв)", callback_data="settings|filters")],
+        preset_row,
+        [InlineKeyboardButton(f"🎯 Відбір: ≥{rt['min_confidence']}% · Магніт {'ON' if rt['sr_require_near'] else 'OFF'}", callback_data="settings|selection")],
+        [InlineKeyboardButton(f"🧩 Збіг: {rt['conflict_mode']} ≥{rt['confluence_threshold']:.1f}", callback_data="settings|confluence"), InlineKeyboardButton(f"⏱ Експ.: {rt['expiry_mode']}", callback_data="settings|expiry")],
+        [InlineKeyboardButton(f"🔬 Lab: {src_lbl} {rt['bt_days']}д · <{pr_pct}%", callback_data="settings|lab"), InlineKeyboardButton(f"🛡 Авто-стоп: <{wr_pct}%", callback_data="settings|thresholds")],
+        [InlineKeyboardButton(f"🌐 Сесії, Графік і Пауза (±{rt['news_blackout_mins']}хв)", callback_data="settings|filters")],
         [InlineKeyboardButton(f"⚙️ Стратегії ({len(STRATEGIES_META)})", callback_data="cat|MAIN"), InlineKeyboardButton("🎯 По парах", callback_data="pairs")],
-        [InlineKeyboardButton(f"🕒 Пояс: {tz_lbl}", callback_data="settings|tz"), InlineKeyboardButton("♻️ Повне очищення (усі активні)", callback_data="db_reset_ask")],
+        [InlineKeyboardButton(f"🧠 ШІ: {ai_lbl}", callback_data="tog_ai_mode"), InlineKeyboardButton("⚙️ Система і скидання", callback_data="settings|system")],
         [InlineKeyboardButton("🏠 Головне меню", callback_data="main_menu")],
+    ])
+
+
+def system_settings_keyboard(rt=None):
+    rt = rt or _get_runtime_settings()
+    tz_lbl = SUPPORTED_TIMEZONES.get(rt["timezone"], ("Київ",))[0]
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(f"🕒 Часовий пояс: {tz_lbl}", callback_data="settings|tz")],
+        [InlineKeyboardButton("♻️ Повне очищення бота (скидання)", callback_data="db_reset_ask")],
+        [InlineKeyboardButton("⬅️ Назад до налаштувань", callback_data="settings|main")],
     ])
 
 
@@ -1044,12 +1120,23 @@ def expiry_keyboard(rt=None):
 def filters_keyboard(rt=None):
     rt = rt or _get_runtime_settings()
     nm = rt["news_blackout_mins"]
+    sched = rt.get("autoscan_schedule", "24_5")
+    cd_lim = int(rt.get("loss_cooldown_limit", 2))
     return InlineKeyboardMarkup([
         [
             InlineKeyboardButton(("✅ " if strategies_status.get("session_filter", True) else "❌ ") + "Сесії", callback_data="ftog|session_filter"),
             InlineKeyboardButton(("✅ " if strategies_status.get("regime_filter", True) else "❌ ") + "Режим", callback_data="ftog|regime_filter"),
         ],
         [InlineKeyboardButton((f"• ±{v}хв •" if nm == v else f"±{v}хв"), callback_data=f"set_news|{v}") for v in (5, 15, 30)],
+        [
+            InlineKeyboardButton(("• 🌙 24/5 •" if sched == "24_5" else "🌙 24/5"), callback_data="set_as_sched|24_5"),
+            InlineKeyboardButton(("• ☀️ Лондон+НЙ •" if sched == "active_sessions" else "☀️ Лондон+НЙ"), callback_data="set_as_sched|active_sessions"),
+        ],
+        [
+            InlineKeyboardButton(("• ❄️ Без паузи •" if cd_lim == 0 else "❄️ Без паузи"), callback_data="set_cd|0|30"),
+            InlineKeyboardButton(("• 2 LOSS→30хв •" if cd_lim == 2 else "2 LOSS→30хв"), callback_data="set_cd|2|30"),
+            InlineKeyboardButton(("• 3 LOSS→60хв •" if cd_lim == 3 else "3 LOSS→60хв"), callback_data="set_cd|3|60"),
+        ],
         [InlineKeyboardButton("⬅️ Назад до налаштувань", callback_data="settings|main")],
     ])
 
@@ -1265,12 +1352,19 @@ def strategy_keyboard(category=None, pair=None, auto_map=None, page: int = 0, pe
 def _settings_summary_text(rt=None):
     rt = rt or _get_runtime_settings()
     src_lbl = "Dukascopy" if rt["bt_source"] == "dukascopy" else "Yahoo"
+    cur_p = _detect_preset(rt)
+    p_lbl = SETTINGS_PRESETS[cur_p]["label"] if cur_p else "🔧 Ручний"
+    sched_lbl = "Лондон + НЙ" if rt.get("autoscan_schedule") == "active_sessions" else "24/5"
+    cd_lim = int(rt.get("loss_cooldown_limit", 2))
+    cd_lbl = "вимкнено" if cd_lim == 0 else f"після {cd_lim} LOSS ({rt.get('loss_cooldown_mins', 30)} хв)"
+    ai_lbl = {"on": "Увімк (чат + скріншоти)", "antitilt": "Тільки анти-тілт", "off": "Вимк"}.get(rt.get("ai_mode", "on"), "Увімк")
     return (
         "🎛 <b>Налаштування бота</b>\n"
-        f"• Активних стратегій: <b>{len(STRATEGIES_META)}</b> (видалено: {len(load_deleted_strategies())})\n"
-        f"• Сигнали: збіг <b>{rt['conflict_mode']} ≥{rt['confluence_threshold']:.1f}</b> · мін. впевненість <b>{rt['min_confidence']}%</b> · S/R Магніт <b>{'ON' if rt['sr_require_near'] else 'OFF'}</b>\n"
-        f"• Бектест (Lab): <b>{src_lbl} {rt['bt_days']}д</b> · видалення слабких <b>&lt;{rt['prune_threshold'] * 100:.0f}%</b> (≥{rt['prune_min_trades']} угод)\n"
-        f"• Захист: авто-вимкнення <b>&lt;{rt['wr_threshold'] * 100:.0f}%</b> · охолодження пари після 2 LOSS · новини <b>±{rt['news_blackout_mins']} хв (ON)</b>"
+        f"• Профіль: <b>{p_lbl}</b> · Активних стратегій: <b>{len(STRATEGIES_META)}</b> (видалено: {len(load_deleted_strategies())})\n"
+        f"• Сигнали: збіг <b>{rt['conflict_mode']} ≥{rt['confluence_threshold']:.1f}</b> · впевненість <b>≥{rt['min_confidence']}%</b> · Магніт <b>{'ON' if rt['sr_require_near'] else 'OFF'}</b>\n"
+        f"• Бектест (Lab): <b>{src_lbl} {rt['bt_days']}д</b> · відсів <b>&lt;{rt['prune_threshold'] * 100:.0f}%</b> (≥{rt['prune_min_trades']} угод)\n"
+        f"• Захист: авто-стоп <b>&lt;{rt['wr_threshold'] * 100:.0f}%</b> · пауза <b>{cd_lbl}</b> · графік <b>{sched_lbl}</b>\n"
+        f"• ШІ-помічник: <b>{ai_lbl}</b> · Новини: <b>±{rt['news_blackout_mins']} хв (ON)</b>"
     )
 
 
@@ -1295,6 +1389,7 @@ def _build_pair_radar(pair_name):
     return pair_radar_text(
         diag, news_st, upcoming, live_rows, bt_rows, live_price=lp, payout=rt["payout"],
         wr_threshold=rt["wr_threshold"], sr_plan=sr_plan, signal_preview=sig_prev, feed_tag=feed_tag,
+        tz_name=rt["timezone"],
     )
 
 
@@ -1335,6 +1430,7 @@ def _build_radar_screener():
                 "pair": pair_name,
                 "readiness": rd,
                 "dir": sr_plan.get("recommended_direction"),
+                "exp": sr_plan.get("recommended_exp"),
                 "dist_atr": dist_atr,
                 "dist_pts": sr_plan.get("best_dist_pts"),
                 "chop": diag.get("chop") or 50.0,
@@ -1436,6 +1532,27 @@ def handle_message(update, context):
         except Exception:
             pass
         message.reply_text("🤖 Автоскан " + ("ON" if enabled else "OFF"), reply_markup=main_keyboard(chat_id))
+    elif text == "🔥 Скринер пар":
+        sent = message.reply_text("🔥 Сканую всі 21 пару для Скринера (S/R + режим + передсигнал)…", parse_mode="HTML")
+        def _run_scr_msg():
+            try:
+                scr_text, scr_items = _build_radar_screener()
+                rows = []
+                quick = [InlineKeyboardButton(f"🔍 {it['pair']}", callback_data=f"check_go|{it['pair']}") for it in (scr_items or [])[:5]]
+                for i in range(0, len(quick), 3):
+                    rows.append(quick[i : i + 3])
+                rows.append([InlineKeyboardButton("🔄 Оновити скринер", callback_data="check_screener")])
+                rows.append([InlineKeyboardButton("⬅️ До пар", callback_data="check_menu"), InlineKeyboardButton("🏠 Меню", callback_data="main_menu")])
+                bot.edit_message_text(chat_id=chat_id, message_id=sent.message_id, text=scr_text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows))
+            except Exception as e:
+                logger.exception("Помилка Скринера")
+                try:
+                    bot.edit_message_text(chat_id=chat_id, message_id=sent.message_id, text=f"❌ Помилка Скринера: {html.escape(str(e)[:120])}", parse_mode="HTML")
+                except Exception:
+                    pass
+        threading.Thread(target=_run_scr_msg, daemon=True).start()
+    elif text == "🔍 Радар пари":
+        message.reply_text("🔍 <b>Радар пари (локальні та глобальні S/R)</b>\nОберіть валютну пару:", parse_mode="HTML", reply_markup=check_pairs_keyboard())
     elif text == "⏳ Активні угоди":
         message.reply_text(active_text(database.get_chat_signals(chat_id, "active"), get_utc_now()), parse_mode="HTML", reply_markup=active_keyboard())
     elif text == "📜 Історія":
@@ -1452,7 +1569,74 @@ def handle_message(update, context):
         if require_admin(update):
             message.reply_text(f"⚙️ <b>Групи стратегій ({len(STRATEGIES_META)}) та % вінрейту</b>", parse_mode="HTML", reply_markup=strategy_keyboard())
     else:
-        message.reply_text("Оберіть дію з меню.", reply_markup=main_keyboard(chat_id))
+        rt = _get_runtime_settings()
+        if rt.get("ai_mode", "on") != "on":
+            message.reply_text("Оберіть дію з меню (або увімкніть ШІ-помічника в Налаштуваннях).", reply_markup=main_keyboard(chat_id))
+            return
+        sent = message.reply_text("🧠 Думаю…")
+        def _run_ai_chat():
+            try:
+                cur_p = _detect_preset(rt)
+                p_lbl = SETTINGS_PRESETS[cur_p]["label"] if cur_p else "Ручний"
+                ctx = (
+                    f"Сьогоднішня статистика: {_today_stats_line(chat_id)}\n"
+                    f"Активний профіль: {p_lbl} (впевненість ≥{rt['min_confidence']}%, S/R Магніт {'ON' if rt['sr_require_near'] else 'OFF'})\n"
+                    f"Автоскан: {'ON' if chat_id in AUTO_SCAN_CHATS else 'OFF'} · Сесія зараз: {session_name(get_utc_now())}"
+                )
+                reply = ai_advisor_instance.chat_with_context(chat_id, text, bot_context=ctx)
+                bot.edit_message_text(chat_id=chat_id, message_id=sent.message_id, text=f"🧠 {html.escape(reply)}", parse_mode="HTML")
+            except Exception as e:
+                logger.exception("Помилка ШІ-чату")
+                try:
+                    bot.edit_message_text(chat_id=chat_id, message_id=sent.message_id, text=f"❌ Помилка ШІ: {html.escape(str(e)[:120])}")
+                except Exception:
+                    pass
+        threading.Thread(target=_run_ai_chat, daemon=True).start()
+
+
+def _extract_pair_from_text(text: str | None) -> str | None:
+    if not text:
+        return None
+    up = text.upper().replace("-", "/").replace("_", "/")
+    for pair in PAIRS_MAP:
+        compact = pair.replace("/", "")
+        if pair in up or compact in up.replace("/", ""):
+            return pair
+    return None
+
+
+def handle_photo(update, context):
+    chat_id, message = update.effective_chat.id, update.effective_message
+    rt = _get_runtime_settings()
+    if rt.get("ai_mode", "on") != "on":
+        message.reply_text("🧠 ШІ-помічник зараз вимкнений. Увімкніть його в 🎛 Налаштуваннях.", reply_markup=main_keyboard(chat_id))
+        return
+    if not message.photo:
+        return
+    caption = message.caption or ""
+    sent = message.reply_text("📸 Аналізую скріншот графіка…")
+    def _run_photo_ai():
+        try:
+            photo_file = message.photo[-1].get_file()
+            img_bytes = bytes(photo_file.download_as_bytearray())
+            pair = _extract_pair_from_text(caption)
+            radar_ctx = ""
+            if pair:
+                try:
+                    import re as _re
+                    radar_ctx = _re.sub(r"<[^>]+>", "", _build_pair_radar(pair))[:1400]
+                except Exception:
+                    radar_ctx = ""
+            ans = ai_advisor_instance.analyze_chart_image(img_bytes, caption=caption, radar_context=radar_ctx)
+            hdr = f"📸 <b>Аналіз скріншота ({html.escape(pair)})</b>\n\n" if pair else "📸 <b>Аналіз скріншота графіка</b>\n\n"
+            bot.edit_message_text(chat_id=chat_id, message_id=sent.message_id, text=hdr + html.escape(ans), parse_mode="HTML")
+        except Exception as e:
+            logger.exception("Помилка аналізу фото")
+            try:
+                bot.edit_message_text(chat_id=chat_id, message_id=sent.message_id, text=f"❌ Не вдалося проаналізувати фото: {html.escape(str(e)[:120])}")
+            except Exception:
+                pass
+    threading.Thread(target=_run_photo_ai, daemon=True).start()
 
 
 def reply_report(message, text):
@@ -1623,19 +1807,26 @@ def handle_callback(update, context):
         msg_id = query.message.message_id
         _safe_edit(query, "🔥 Сканую всі 21 пару для Скринера (S/R + режим + передсигнал)…", parse_mode="HTML")
         def _run_scr():
-            scr_text, scr_items = _build_radar_screener()
-            rows = []
-            quick = [InlineKeyboardButton(f"🔍 {it['pair']}", callback_data=f"check_go|{it['pair']}") for it in (scr_items or [])[:5]]
-            for i in range(0, len(quick), 3):
-                rows.append(quick[i : i + 3])
-            rows.append([InlineKeyboardButton("🔄 Оновити скринер", callback_data="check_screener")])
-            rows.append([InlineKeyboardButton("⬅️ До пар", callback_data="check_menu"), InlineKeyboardButton("🏠 Меню", callback_data="main_menu")])
-            bot.edit_message_text(chat_id=chat_id, message_id=msg_id, text=scr_text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows))
+            try:
+                scr_text, scr_items = _build_radar_screener()
+                rows = []
+                quick = [InlineKeyboardButton(f"🔍 {it['pair']}", callback_data=f"check_go|{it['pair']}") for it in (scr_items or [])[:5]]
+                for i in range(0, len(quick), 3):
+                    rows.append(quick[i : i + 3])
+                rows.append([InlineKeyboardButton("🔄 Оновити скринер", callback_data="check_screener")])
+                rows.append([InlineKeyboardButton("⬅️ До пар", callback_data="check_menu"), InlineKeyboardButton("🏠 Меню", callback_data="main_menu")])
+                bot.edit_message_text(chat_id=chat_id, message_id=msg_id, text=scr_text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows))
+            except Exception as e:
+                logger.exception("Помилка Скринера")
+                try:
+                    bot.edit_message_text(chat_id=chat_id, message_id=msg_id, text=f"❌ Помилка Скринера: {html.escape(str(e)[:120])}", parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Повторити", callback_data="check_screener"), InlineKeyboardButton("🏠 Меню", callback_data="main_menu")]]))
+                except Exception:
+                    pass
         threading.Thread(target=_run_scr, daemon=True).start()
     elif action == "check_go" and len(parts) == 2 and parts[1] in PAIRS_MAP:
         pair, msg_id = parts[1], query.message.message_id
         _safe_edit(query, f"🔍 Завантажую Радар та S/R для <b>{html.escape(pair)}</b>…", parse_mode="HTML")
-        threading.Thread(target=lambda: bot.edit_message_text(chat_id=chat_id, message_id=msg_id, text=_build_pair_radar(pair), parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Оновити", callback_data=f"check_go|{pair}"), InlineKeyboardButton(f"📡 Сигнал ({pair})", callback_data=f"scan|pair|{pair}")], [InlineKeyboardButton(f"🎯 Стратегії {pair}", callback_data=f"pair|{pair}"), InlineKeyboardButton("⬅️ Інша пара", callback_data="check_menu")]])), daemon=True).start()
+        threading.Thread(target=lambda: bot.edit_message_text(chat_id=chat_id, message_id=msg_id, text=_build_pair_radar(pair), parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Оновити", callback_data=f"check_go|{pair}"), InlineKeyboardButton(f"📡 Сигнал ({pair})", callback_data=f"scan|pair|{pair}")], [InlineKeyboardButton("🤖 Поясни просто", callback_data=f"radar_ai|{pair}"), InlineKeyboardButton(f"🎯 Стратегії {pair}", callback_data=f"pair|{pair}")], [InlineKeyboardButton("⬅️ Інша пара", callback_data="check_menu")]])), daemon=True).start()
     elif action == "scan":
         sub = parts[1] if len(parts) > 1 else "menu"
         if sub in ("menu", "pairs_menu"):
@@ -1772,6 +1963,43 @@ def handle_callback(update, context):
                 _safe_edit(query, f"🌐 <b>Сесії, Режим і карантин новин (±{rt['news_blackout_mins']}хв · завжди ON)</b>", parse_mode="HTML", reply_markup=filters_keyboard(rt))
             elif sub == "tz":
                 _safe_edit(query, f"🕒 <b>Часовий пояс: {rt['timezone']}</b>", parse_mode="HTML", reply_markup=tz_keyboard(rt))
+            elif sub == "system":
+                _safe_edit(query, "⚙️ <b>Система і скидання</b>\nТут знаходяться рідкісні та небезпечні налаштування.", parse_mode="HTML", reply_markup=system_settings_keyboard(rt))
+        elif action == "radar_ai" and len(parts) == 2 and parts[1] in PAIRS_MAP:
+            pair = parts[1]
+            def _explain_rad():
+                try:
+                    import re as _re
+                    plain_rad = _re.sub(r"<[^>]+>", "", _build_pair_radar(pair))[:1600]
+                    ans = ai_advisor_instance.explain_radar_simple(pair, plain_rad)
+                    bot.send_message(chat_id=chat_id, text=f"🤖 <b>{html.escape(pair)} простими словами:</b>\n{html.escape(ans)}", parse_mode="HTML")
+                except Exception as e:
+                    bot.send_message(chat_id=chat_id, text=f"❌ Помилка ШІ: {html.escape(str(e)[:120])}")
+            threading.Thread(target=_explain_rad, daemon=True).start()
+        elif action == "set_preset" and len(parts) == 2 and parts[1] in SETTINGS_PRESETS:
+            p_cfg = SETTINGS_PRESETS[parts[1]]
+            database.set_bot_setting("min_confidence", str(p_cfg["min_confidence"]))
+            database.set_bot_setting("sr_require_near", "true" if p_cfg["sr_require_near"] else "false")
+            database.set_bot_setting("conflict_mode", p_cfg["conflict_mode"])
+            database.set_bot_setting("confluence_threshold", f"{p_cfg['confluence_threshold']:.1f}")
+            rt = _get_runtime_settings()
+            _safe_edit(query, _settings_summary_text(rt), parse_mode="HTML", reply_markup=settings_menu_keyboard(rt))
+        elif action == "set_as_sched" and len(parts) == 2 and parts[1] in ("24_5", "active_sessions"):
+            database.set_bot_setting("autoscan_schedule", parts[1])
+            _safe_edit(query, "🌐 <b>Сесії, Графік і Пауза</b> оновлено:", parse_mode="HTML", reply_markup=filters_keyboard())
+        elif action == "set_cd" and len(parts) == 3:
+            lim = max(0, min(5, int(parts[1])))
+            mins = max(5, min(180, int(parts[2])))
+            database.set_bot_setting("loss_cooldown_limit", str(lim))
+            database.set_bot_setting("loss_cooldown_mins", str(mins))
+            _safe_edit(query, "🌐 <b>Сесії, Графік і Пауза</b> оновлено:", parse_mode="HTML", reply_markup=filters_keyboard())
+        elif action == "tog_ai_mode":
+            order = ["on", "antitilt", "off"]
+            cur = _get_runtime_settings().get("ai_mode", "on")
+            nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "on"
+            database.set_bot_setting("ai_mode", nxt)
+            rt = _get_runtime_settings()
+            _safe_edit(query, _settings_summary_text(rt), parse_mode="HTML", reply_markup=settings_menu_keyboard(rt))
         elif action == "set_wr" and len(parts) == 2:
             val = max(0.30, min(0.70, float(parts[1]) / 100.0))
             database.set_bot_setting("wr_threshold", f"{val:.2f}")
@@ -1978,6 +2206,7 @@ def main():
     updater.dispatcher.add_handler(CommandHandler("lab_run", handle_lab_run_command))
     updater.dispatcher.add_handler(CommandHandler("lab", handle_lab_command))
     updater.dispatcher.add_handler(MessageHandler(Filters.text & ~Filters.command, handle_message))
+    updater.dispatcher.add_handler(MessageHandler(Filters.photo, handle_photo))
     updater.dispatcher.add_handler(CallbackQueryHandler(handle_callback))
     try:
         updater.start_polling()
