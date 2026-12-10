@@ -171,5 +171,7 @@
   "ALLIGATOR_15M": true,
   "LW_SNIPER_5M": true,
   "LW_SNIPER_15M": true,
-  "MA_STOCH_5M": true
+  "MA_STOCH_5M": true,
+  "CLASSIC_FLAT_1M": true,
+  "CLASSIC_TREND_5M": true
 }

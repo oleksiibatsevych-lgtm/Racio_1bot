@@ -1013,6 +1013,7 @@ def backtest_keyboard(mode="all", rt=None):
         [InlineKeyboardButton(mode_txt, callback_data="bt_menu|" + next_mode)],
         [InlineKeyboardButton(f"🔬 Запустити Lab ({cnt} · {src_lbl} {rt['bt_days']}д)", callback_data="lab_run_tg")],
         [InlineKeyboardButton("🧹 Відсіяти слабкі зараз", callback_data="prune_now"), InlineKeyboardButton("🗑 Видалити відсіяні", callback_data="del_menu|0")],
+        [InlineKeyboardButton("🏛 Тест лише Класики (2 стр.)", callback_data="bt_classic")],
         [InlineKeyboardButton("🌐 Бектест ВСІХ 21 пар", callback_data=f"bt_go|ALL|{mode}")],
     ]
     row = []
@@ -1845,6 +1846,23 @@ def handle_callback(update, context):
                 except Exception:
                     bot.edit_message_text(chat_id=chat_id, message_id=msg_id, text="❌ Помилка під час сканування.")
             threading.Thread(target=scan, daemon=True).start()
+    elif action == "bt_classic":
+        rt = _get_runtime_settings()
+        _safe_edit(query, f"🏛 Запускаю окремий тест 2 класичних стратегій по 21 парі ({rt['bt_source']} {rt['bt_days']}д)…", parse_mode="HTML")
+        def _run_classic_bt():
+            try:
+                cls_cfg = {"CLASSIC_FLAT_1M": True, "CLASSIC_TREND_5M": True, "session_filter": False, "regime_filter": False}
+                report, stats_rows = run_full_backtest_all_with_stats(
+                    strategies_status=cls_cfg, include_all_strategies=False, payout=rt["payout"],
+                    wr_threshold=rt["wr_threshold"], expiry_mode=rt["expiry_mode"], source=rt["bt_source"], days=rt["bt_days"],
+                )
+                if stats_rows:
+                    database.upsert_backtest_results(stats_rows)
+                send_chunked_html(chat_id, report)
+            except Exception as e:
+                logger.exception("Помилка тесту Класики")
+                bot.send_message(chat_id=chat_id, text=f"❌ Помилка тесту Класики: {html.escape(str(e)[:120])}")
+        threading.Thread(target=_run_classic_bt, daemon=True).start()
     elif action == "bt_menu" and len(parts) == 2 and parts[1] in ("all", "act"):
         _safe_edit(query, "🧪 <b>Інтерактивний бектест і Lab</b>", parse_mode="HTML", reply_markup=backtest_keyboard(parts[1]))
     elif action == "bt_go" and len(parts) == 3 and parts[2] in ("all", "act"):
