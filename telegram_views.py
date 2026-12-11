@@ -180,6 +180,11 @@ def wr_line(title, rows, auto_disabled=False, payout: float = PAYOUT, wr_thresho
     return f"{ico} <b>{clean_title}</b> — <b>{percent:.1f}%</b> ({wins}✅ / {losses}❌ · {n}){suffix}"
 
 
+def big_digits(value) -> str:
+    """Великі цифри-кнопки: Telegram не дозволяє змінювати розмір шрифту."""
+    return "".join(f"{d}\ufe0f\u20e3" for d in str(int(value)))
+
+
 def signal_card(pair, cand, entry, now, tz_name: str = "Europe/Kyiv", risk_amount: float | None = None):
     _ = risk_amount
     exp = get_strategy_expiration(cand)
@@ -200,6 +205,7 @@ def signal_card(pair, cand, entry, now, tz_name: str = "Europe/Kyiv", risk_amoun
     parts = [
         f"<b>{html.escape(clean_pair)} · {direction}</b>{early_tag}",
         f"⏳ <b>ЕКСПІРАЦІЯ: {exp} ХВИЛИН</b>",
+        f"👉 {big_digits(exp)} <b>ХВ</b>",
         f"🕒 До <b>{expires_local:%H:%M} {html.escape(tz_label)}</b> ({expires_utc:%H:%M} UTC) · {exp_mode_label}",
         f"{conf_ico} Впевненість: <b>{conf_pct}% ({conf_label})</b> [{conf_bar}]",
     ]
@@ -211,14 +217,7 @@ def signal_card(pair, cand, entry, now, tz_name: str = "Europe/Kyiv", risk_amoun
     agreeing = cand.get("agreeing_strategies") or []
     opposing = cand.get("opposing_strategies") or []
     if len(agreeing) > 1 or opposing:
-        c_votes = int(cand.get("call_votes") or 0)
-        p_votes = int(cand.get("put_votes") or 0)
-        c_score = float(cand.get("confluence_score") or 0.0)
-        top_names = ", ".join(html.escape(str(s)) for s in agreeing[:4])
-        extra = f" (+{len(agreeing) - 4})" if len(agreeing) > 4 else ""
-        parts.append(f"🧩 Консенсус: <b>{c_score:.2f}</b> ({c_votes}🟢 vs {p_votes}🔴) · {top_names}{extra}")
-    elif cand.get("strategy"):
-        parts.append(f"🧩 Стратегія: <code>{html.escape(str(cand['strategy']))}</code>")
+        parts.append(f"🧩 Збіг сигналів: <b>{len(agreeing)} за</b> · {len(opposing)} проти")
 
     if cand.get("sr_note"):
         parts.append(f"📐 Рівень: <b>{html.escape(str(cand['sr_note']))}</b>")
@@ -467,7 +466,7 @@ def pair_radar_text(diag: dict, news_status: tuple[bool, str], upcoming_news: li
         f"💲 Ціна: <b>{p_str}</b>{feed_part} · Сесія: <b>{html.escape(sess_disp)}</b>",
         f"🧭 <b>Ринок:</b> {regime_desc}, {vol_desc}{rsi_note} · Новини: {news_line}",
         f"   <i>Старший напрямок: 15 хв {diag.get('trend_15m', '—')} | 1 год {diag.get('trend_60m', '—')}</i>",
-        f"⚙️ Стратегій у роботі: <b>{diag['checked']}</b> (глоб.вимк: {diag['off_global']}, пара: {diag['off_pair']}, пауза: {diag.get('muted', 0)})",
+        f"⚙️ Стратегій у роботі: <b>{diag['checked']}</b> (глоб.вимк: {diag['off_global']}, пара: {diag['off_pair']}, сесія: {diag.get('off_session', 0)}, пауза: {diag.get('muted', 0)})",
     ]
     if sr_plan and sr_plan.get("ok"):
         def _lvl_str(item):

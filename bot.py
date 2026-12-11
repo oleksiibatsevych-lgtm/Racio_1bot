@@ -15,13 +15,14 @@ from dotenv import load_dotenv
 import pandas as pd
 import requests
 import yfinance as yf
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
-from telegram.ext import CallbackQueryHandler, CommandHandler, Filters, MessageHandler, Updater
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup, Update
+from telegram.ext import CallbackQueryHandler, CommandHandler, DispatcherHandlerStop, Filters, MessageHandler, TypeHandler, Updater
 
 load_dotenv()
 import database
 import db_reset
 import lab
+import manual_queue
 import sr_levels
 import tick_candles
 from ai_advisor import ai_advisor_instance
@@ -36,6 +37,7 @@ from backtest import (
 from calendar_filter import get_upcoming_news, is_high_impact_news_time
 from config import (
     ALLOW_OPEN_ADMIN,
+    ALLOWED_CHAT_IDS,
     ANTI_TILT_MAX_STREAK,
     ANTI_TILT_PAUSE_MIN,
     AUTO_DISABLE_WR_THRESHOLD,
@@ -44,6 +46,7 @@ from config import (
     CONFLUENCE_THRESHOLD,
     DEFAULT_TIMEZONE,
     DISABLE_FINNHUB_CANDLES,
+    EARLY_SR_ENABLED,
     EXPIRY_MODE,
     FINNHUB_API_KEY,
     FINNHUB_TOKEN,
@@ -65,7 +68,7 @@ from config import (
     YAHOO_PAIRS_MAP,
     normalize_pair_name,
 )
-from finnhub_ws import get_live_price, get_live_quote, start_finnhub_ws, stop_finnhub_ws
+from finnhub_ws import get_data_through, get_live_price, get_live_quote, get_price_at, start_finnhub_ws, stop_finnhub_ws
 from market_data import fetch_biquote_ohlc, fetch_biquote_quote
 from meta_filter import MetaFilter
 from quality_gate import AntiTiltGuard, SegmentFilter, SignalGate
@@ -119,6 +122,17 @@ strategies_status = load_all_strategy_config(STRATEGIES_CONFIG_FILE)
 AUTO_SCAN_CHATS = set()
 _PAIR_LOSS_STREAK = {}
 _PAIR_COOLDOWN_UNTIL = {}
+_LAST_SENT = {}
+signal_queue = manual_queue.ManualQueue()
+
+# Кнопки "увімк/вимк" у Telegram: ключ -> (назва, значення за замовчуванням)
+TOGGLES = {
+    "early_sr": ("⚡ Ранній S/R-вхід", EARLY_SR_ENABLED),
+    "sr_filter": ("📐 S/R-фільтр біля рівнів", SR_LIVE_FILTER_ENABLED),
+    "meta_ml": ("🧠 Meta-ML фільтр", META_FILTER_ENABLED),
+    "anti_tilt": ("🛑 Anti-Tilt (пауза автоскану)", True),
+    "news_filter": ("📰 Пауза під час новин", True),
+}
 
 
 def _is_pair_cooled_down(pair_name: str):
@@ -215,7 +229,9 @@ def _get_runtime_settings():
         "loss_cooldown_limit": 2,
         "loss_cooldown_mins": 30,
         "ai_mode": "on",
+        "queue_wait": 5,
     }
+    defaults.update({key: default for key, (_, default) in TOGGLES.items()})
     try:
         raw = database.get_all_bot_settings()
         if not isinstance(raw, dict):
@@ -254,6 +270,11 @@ def _get_runtime_settings():
             defaults["loss_cooldown_mins"] = max(5, min(180, int(float(raw["loss_cooldown_mins"]))))
         if raw.get("ai_mode") in ("on", "antitilt", "off"):
             defaults["ai_mode"] = raw["ai_mode"]
+        for key in TOGGLES:
+            if key in raw:
+                defaults[key] = str(raw[key]).lower() in ("1", "true", "yes")
+        if str(raw.get("queue_wait")) in ("0", "5", "15"):
+            defaults["queue_wait"] = int(raw["queue_wait"])
     except Exception:
         pass
     return defaults
@@ -281,6 +302,28 @@ def _tfs_15m():
 
 def _tfs_60m():
     return tuple(k for k, m in STRATEGIES_META.items() if m.get("htf") == 60)
+
+
+def is_allowed(user_id, chat_id=None):
+    """Якщо задано ADMIN_IDS або ALLOWED_CHAT_IDS — бот працює лише для них."""
+    if not ADMIN_IDS and not ALLOWED_CHAT_IDS:
+        return True
+    return user_id in ADMIN_IDS or user_id in ALLOWED_CHAT_IDS or chat_id in ALLOWED_CHAT_IDS
+
+
+def access_gate(update, context):
+    uid = getattr(update.effective_user, "id", None)
+    chat = update.effective_chat
+    if is_allowed(uid, getattr(chat, "id", None)):
+        return
+    try:
+        if update.callback_query is not None:
+            update.callback_query.answer("⛔ Приватний бот.", show_alert=True)
+        elif update.effective_message is not None and getattr(chat, "type", "") == "private":
+            update.effective_message.reply_text(f"⛔ Приватний бот. Ваш ID: {uid}")
+    except Exception:
+        pass
+    raise DispatcherHandlerStop()
 
 
 def require_admin(update):
@@ -328,6 +371,39 @@ def normalize_yahoo_ticker(ticker, name=""):
     return f"{clean}=X" if len(clean) == 6 and not clean.endswith("=X") else ticker
 
 
+def _closed_only(df, minutes, as_of_ts):
+    """Лишає тільки свічки, які повністю завершились на момент запиту даних."""
+    if df is None or df.empty:
+        return pd.DataFrame()
+    as_of = datetime.fromtimestamp(as_of_ts, timezone.utc).replace(tzinfo=None)
+    return df[df.index + pd.Timedelta(minutes=minutes) <= as_of]
+
+
+def _drop_unfinished(df, minutes, data_end, now):
+    """
+    Прибирає свічку, яка за годинником уже закрилась, а даних до її кінця ще немає.
+    Поточну (ще відкриту) свічку не чіпає — вона потрібна для S/R і раннього входу.
+    """
+    if df is None or df.empty or data_end is None:
+        return df
+    ends = df.index + pd.Timedelta(minutes=minutes)
+    return df[~((ends <= now) & (ends > data_end))]
+
+
+def _interval_minutes(interval):
+    return {"1m": 1, "5m": 5, "15m": 15, "60m": 60, "1h": 60}.get(interval, 1)
+
+
+def _cache_fresh(stamp, interval, now_ts, df=None):
+    """Кеш дійсний, лише поки не минув TTL і не закрилась нова свічка цього інтервалу."""
+    if interval == "1m" and df is not None and not df.empty and now_ts - stamp >= 12:
+        stamp_minute = datetime.fromtimestamp(stamp // 60 * 60, timezone.utc).replace(tzinfo=None)
+        if df.index[-1] + pd.Timedelta(minutes=1) < stamp_minute:
+            return False  # остання хвилина ще не з'явилась у джерелі — спитати ще раз
+    bar_sec = _interval_minutes(interval) * 60
+    return (now_ts - stamp) < _YF_TTL_BY_INTERVAL.get(interval, 60) and int(stamp // bar_sec) == int(now_ts // bar_sec)
+
+
 def fetch_finnhub_candles(symbol, resolution="1", count_candles=500):
     global _FINNHUB_CANDLE_DISABLED_UNTIL
     if DISABLE_FINNHUB_CANDLES:
@@ -351,7 +427,7 @@ def fetch_finnhub_candles(symbol, resolution="1", count_candles=500):
             if data.get("s") == "ok":
                 df = pd.DataFrame({"open": data["o"], "high": data["h"], "low": data["l"], "close": data["c"], "volume": data["v"]}, index=pd.to_datetime(data["t"], unit="s"))
                 df.dropna(subset=["open", "high", "low", "close"], inplace=True)
-                return df
+                return _closed_only(df, _interval_minutes("1m" if resolution == "1" else "5m"), end_time)
     except Exception:
         pass
     return pd.DataFrame()
@@ -375,56 +451,57 @@ def _clean_yf_df(df_yf):
 
 
 def fetch_yahoo_fallback(ticker, interval="1m", range_period="5d"):
-    ttl = _YF_TTL_BY_INTERVAL.get(interval, 60)
     cache_key = (ticker, interval)
+    minutes = _interval_minutes(interval)
+    started = time.time()
     with _DATA_LOCK:
         cached = _YAHOO_CACHE.get(cache_key)
-        if cached and (time.time() - cached[0]) < ttl:
+        if cached and _cache_fresh(cached[0], interval, started, cached[1]):
             return cached[1].copy()
     try:
         df_yf = yf.Ticker(ticker).history(period=range_period, interval=interval, auto_adjust=True)
         if df_yf is None or df_yf.empty:
             df_yf = yf.download(tickers=ticker, period=range_period, interval=interval, progress=False, auto_adjust=True)
-        cleaned = _clean_yf_df(df_yf)
+        cleaned = _closed_only(_clean_yf_df(df_yf), minutes, started)
         if not cleaned.empty:
             with _DATA_LOCK:
-                _YAHOO_CACHE[cache_key] = (time.time(), cleaned)
+                _YAHOO_CACHE[cache_key] = (started, cleaned)
             return cleaned.copy()
     except Exception:
         pass
     if BIQUOTE_ENABLED:
         pair_clean = normalize_pair_name(ticker)
         if pair_clean:
-            bq = fetch_biquote_ohlc(pair_clean, interval=interval, limit=500)
+            bq = _closed_only(fetch_biquote_ohlc(pair_clean, interval=interval, limit=500), minutes, started)
             if not bq.empty:
                 with _DATA_LOCK:
-                    _YAHOO_CACHE[cache_key] = (time.time(), bq)
+                    _YAHOO_CACHE[cache_key] = (started, bq)
                 return bq.copy()
     return pd.DataFrame()
 
 
 def prefetch_yahoo_batch(interval="1m", range_period="5d"):
-    ttl = _YF_TTL_BY_INTERVAL.get(interval, 60)
     now_ts = time.time()
+    minutes = _interval_minutes(interval)
     with _DATA_LOCK:
-        needed = [y for y in YAHOO_PAIRS_MAP.values() if not _YAHOO_CACHE.get((y, interval)) or (now_ts - _YAHOO_CACHE[(y, interval)][0]) >= ttl]
+        needed = [y for y in YAHOO_PAIRS_MAP.values() if not _YAHOO_CACHE.get((y, interval)) or not _cache_fresh(_YAHOO_CACHE[(y, interval)][0], interval, now_ts, _YAHOO_CACHE[(y, interval)][1])]
     if not needed:
         return
     try:
         raw = yf.download(tickers=" ".join(needed), period=range_period, interval=interval, group_by="ticker", threads=True, progress=False, auto_adjust=True)
         if raw is None or raw.empty:
             return
-        stamp = time.time()
+        stamp = now_ts
         with _DATA_LOCK:
             if isinstance(raw.columns, pd.MultiIndex):
                 top = set(raw.columns.get_level_values(0))
                 for y in needed:
                     if y in top:
-                        cleaned = _clean_yf_df(raw[y])
+                        cleaned = _closed_only(_clean_yf_df(raw[y]), minutes, now_ts)
                         if not cleaned.empty:
                             _YAHOO_CACHE[(y, interval)] = (stamp, cleaned)
             elif len(needed) == 1:
-                cleaned = _clean_yf_df(raw)
+                cleaned = _closed_only(_clean_yf_df(raw), minutes, now_ts)
                 if not cleaned.empty:
                     _YAHOO_CACHE[(needed[0], interval)] = (stamp, cleaned)
     except Exception:
@@ -437,7 +514,16 @@ def resample_candles(df_1m, rule):
     return df_1m.resample(rule, label="left", closed="left").agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}).dropna(subset=["open", "high", "low", "close"])
 
 
+def _candle_exit(df, minute, expires_at):
+    """Ціна з хвилинної свічки: відкриття, якщо експірація в першій половині хвилини, інакше закриття."""
+    col = "open" if expires_at.second < 30 and "open" in df.columns else "close"
+    return float(df.loc[minute, col])
+
+
 def get_exit_price(ticker, expires_at, name=""):
+    exact = get_price_at(ticker, expires_at.replace(tzinfo=timezone.utc).timestamp())
+    if exact:
+        return float(exact)
     quote = get_live_quote(ticker)
     now = get_utc_now()
     if quote:
@@ -448,13 +534,13 @@ def get_exit_price(ticker, expires_at, name=""):
     minute = pd.Timestamp(expires_at).floor("min")
     ticks = tick_candles.get_1m(ticker, now_ts=now.replace(tzinfo=timezone.utc).timestamp())
     if ticks is not None and not ticks.empty and minute in ticks.index and ticks.loc[minute, "volume"] > 0 and minute + pd.Timedelta(minutes=1) <= now:
-        return float(ticks.loc[minute, "close"])
+        return _candle_exit(ticks, minute, expires_at)
     yahoo_ticker = normalize_yahoo_ticker(ticker, name)
     if yahoo_ticker:
         df_yf = fetch_yahoo_fallback(yahoo_ticker, interval="1m", range_period="1d")
         if df_yf is not None and not df_yf.empty and minute in df_yf.index and minute + pd.Timedelta(minutes=1) <= now:
-            return float(df_yf.loc[minute, "close"])
-    if BIQUOTE_ENABLED and abs((now - expires_at).total_seconds()) <= 45:
+            return _candle_exit(df_yf, minute, expires_at)
+    if BIQUOTE_ENABLED and abs((now - expires_at).total_seconds()) <= 15:
         bq_p = fetch_biquote_quote(name or ticker, allow_stale=False)
         if bq_p:
             return float(bq_p)
@@ -513,7 +599,7 @@ def start_auto_scanner_loop():
                     if rt_as.get("autoscan_schedule") == "active_sessions" and session_name(get_utc_now()) not in ("London", "Overlap", "NY"):
                         time.sleep(max(1.0, 63.0 - (time.time() % 60)))
                         continue
-                    tilt_ok, tilt_reason = anti_tilt.check(database.get_recent_closed_signals)
+                    tilt_ok, tilt_reason = anti_tilt.check(database.get_recent_closed_signals) if rt_as.get("anti_tilt", True) else (True, "OK")
                     if not tilt_ok:
                         if tilt_reason.startswith("Anti-Tilt:"):
                             for chat_id in list(AUTO_SCAN_CHATS):
@@ -648,33 +734,43 @@ def handle_lab_command(update, context):
 
 
 def fetch_5m(ticker, yahoo):
-    minute = fetch_finnhub_candles(ticker, count_candles=1500)
-    if minute.empty:
-        minute = fetch_yahoo_fallback(yahoo, interval="1m", range_period="5d")
-    minute = tick_candles.merge_with_history(ticker, minute)
+    history = fetch_finnhub_candles(ticker, count_candles=1500)
+    if history.empty:
+        history = fetch_yahoo_fallback(yahoo, interval="1m", range_period="5d")
+    data_end = None if history.empty else history.index[-1] + pd.Timedelta(minutes=1)
+    tick_through = get_data_through(ticker)
+    if tick_through:
+        tick_end = pd.Timestamp(datetime.fromtimestamp(tick_through, timezone.utc).replace(tzinfo=None))
+        data_end = tick_end if data_end is None else max(data_end, tick_end)
+    minute = tick_candles.merge_with_history(ticker, history)
     if minute is not None and not minute.empty:
         with _DATA_LOCK:
-            _MERGED_1M_CACHE[ticker] = (time.time(), minute)
-        return resample_candles(minute, "5min")
+            _MERGED_1M_CACHE[ticker] = (time.time(), minute, data_end)
+        return _drop_unfinished(resample_candles(minute, "5min"), 5, data_end, get_utc_now())
     return pd.DataFrame()
 
 
 def build_mtf_frames(ticker, yahoo, df_5m, include_all_tfs=False):
     frames = {"5m": df_5m}
+    now = get_utc_now()
+    data_end = None
     with _DATA_LOCK:
         cached = _MERGED_1M_CACHE.get(ticker)
-        df_1m = cached[1] if (cached and (time.time() - cached[0]) < 120) else pd.DataFrame()
+        if cached and (time.time() - cached[0]) < 120:
+            df_1m, data_end = cached[1], cached[2]
+        else:
+            df_1m = pd.DataFrame()
     if (df_1m is None or df_1m.empty) and (df_5m is None or df_5m.empty):
         return frames
     if df_1m is not None and not df_1m.empty:
-        frames["1m"] = df_1m
-        frames["3m"] = resample_candles(df_1m, "3min")
+        frames["1m"] = _drop_unfinished(df_1m, 1, data_end, now)
+        frames["3m"] = _drop_unfinished(resample_candles(df_1m, "3min"), 3, data_end, now)
         if df_5m is None or df_5m.empty:
-            frames["5m"] = resample_candles(df_1m, "5min")
+            frames["5m"] = _drop_unfinished(resample_candles(df_1m, "5min"), 5, data_end, now)
     if include_all_tfs or any(strategies_status.get(k, False) for k in _tfs_15m()):
         df_15m = fetch_yahoo_fallback(yahoo, interval="15m", range_period="30d")
         if df_15m.empty and df_1m is not None and not df_1m.empty:
-            df_15m = resample_candles(df_1m, "15min")
+            df_15m = _drop_unfinished(resample_candles(df_1m, "15min"), 15, data_end, now)
         frames["15m"] = df_15m
     if include_all_tfs or any(strategies_status.get(k, False) for k in _tfs_60m()):
         df_60m = fetch_yahoo_fallback(yahoo, interval="60m", range_period="60d")
@@ -802,7 +898,7 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
             if float(cand.get("confluence_score") or 0.0) < rt["confluence_threshold"] + 0.5:
                 return False, "Конфлікт: є зустрічні стратегії без достатнього запасу"
 
-        if SR_LIVE_FILTER_ENABLED and frames is not None and frames.get("5m") is not None:
+        if rt["sr_filter"] and frames is not None and frames.get("5m") is not None:
             try:
                 sr_plan = sr_levels.analyze_pair_sr(pair_name, frames.get("5m"), frames.get("15m"), frames.get("60m"), live_price=live)
                 sr_ok, sr_note = sr_levels.check_sr_live_filter(
@@ -822,7 +918,8 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
             if auto_mode and conf_pct < min_conf:
                 return False, f"Низька впевненість ({conf_pct}% < {min_conf}%)"
 
-        if META_FILTER_ENABLED:
+        meta_filter.enabled = rt["meta_ml"]
+        if rt["meta_ml"]:
             ml_ok, ml_prob, ml_reason = meta_filter.evaluate(cand, now.hour, 1.0 / (1.0 + rt["payout"]))
             if not ml_ok:
                 return False, ml_reason
@@ -843,6 +940,7 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
         if not sig_id:
             bot.send_message(chat_id=chat_id, text="⚠️ Сигнал не збережено в БД.")
             return False, "Помилка збереження сигналу"
+        _LAST_SENT[(chat_id, pair_name)] = time.time()
         signal_gate.register(cand, expiration)
         reversion_guard.register(pair_name, cand["strategy"], expiration)
         schedule_signal_timer(sig_id, now, expiration)
@@ -862,35 +960,42 @@ def _filter_unmuted(candidates):
     return out
 
 
+def _news_block(pair_name, rt):
+    if not rt.get("news_filter", True):
+        return False, "OK"
+    return is_high_impact_news_time(pair_name, blackout_mins=rt["news_blackout_mins"])
+
+
 def analyze_single_pair(chat_id, pair_name, ticker_finnhub, auto_mode=False, status_msg_id=None):
     try:
         rt = _get_runtime_settings()
-        if is_high_impact_news_time(pair_name, blackout_mins=rt["news_blackout_mins"])[0]:
+        if _news_block(pair_name, rt)[0]:
             return False
         yahoo = normalize_yahoo_ticker(ticker_finnhub, pair_name)
         df_5m = fetch_5m(ticker_finnhub, yahoo)
         frames = build_mtf_frames(ticker_finnhub, yahoo, df_5m)
         now = get_utc_now()
         lp = get_live_price(ticker_finnhub) or (fetch_biquote_quote(pair_name, allow_stale=False) if BIQUOTE_ENABLED else None)
-        sr_plan = sr_levels.analyze_pair_sr(pair_name, frames.get("5m"), frames.get("15m"), frames.get("60m"), live_price=lp) if (SR_LIVE_FILTER_ENABLED and frames.get("5m") is not None) else None
-        sr_bonus = 0.5 if (sr_plan and sr_plan.get("readiness") == "GO") else 0.0
+        sr_plan = sr_levels.analyze_pair_sr(pair_name, frames.get("5m"), frames.get("15m"), frames.get("60m"), live_price=lp) if ((rt["sr_filter"] or rt["early_sr"]) and frames.get("5m") is not None) else None
+        sr_bonus = 0.5 if (rt["sr_filter"] and sr_plan and sr_plan.get("readiness") == "GO") else 0.0
         raw_cands = generate_candidates(pair_name, frames, now, dict(strategies_status), pair_enabled=database.get_pair_strategy_status)
         eligible = _filter_unmuted(raw_cands)
         cands = resolve_confluence(eligible, conflict_mode=rt["conflict_mode"], threshold=rt["confluence_threshold"], expiry_mode=rt["expiry_mode"], sr_bonus=sr_bonus)[0] if (rt["conflict_mode"] != "IND" or rt["expiry_mode"] != "FIX") else eligible
-        if not cands and sr_plan:
+        if not cands and sr_plan and rt["early_sr"]:
             cands = _filter_unmuted(generate_early_sr_candidates(pair_name, frames, now, dict(strategies_status), sr_plan, pair_enabled=database.get_pair_strategy_status))
         for cand in cands:
             if process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=frames, auto_mode=auto_mode)[0]:
                 return True
         return False
     except Exception:
+        logger.exception("Помилка аналізу пари %s", pair_name)
         return False
 
 
 def analyze_single_pair_report(chat_id, pair_name, ticker_finnhub):
     try:
         rt = _get_runtime_settings()
-        bad_news, reason = is_high_impact_news_time(pair_name, blackout_mins=rt["news_blackout_mins"])
+        bad_news, reason = _news_block(pair_name, rt)
         if bad_news:
             return f"📰 <b>{html.escape(pair_name)}</b>: сканування призупинено\nПричина: {html.escape(reason)}"
         yahoo = normalize_yahoo_ticker(ticker_finnhub, pair_name)
@@ -900,12 +1005,12 @@ def analyze_single_pair_report(chat_id, pair_name, ticker_finnhub):
             return f"⚠️ <b>{html.escape(pair_name)}</b>: не вдалося отримати котирування."
         now = get_utc_now()
         lp = get_live_price(ticker_finnhub) or (fetch_biquote_quote(pair_name, allow_stale=False) if BIQUOTE_ENABLED else None)
-        sr_plan = sr_levels.analyze_pair_sr(pair_name, frames.get("5m"), frames.get("15m"), frames.get("60m"), live_price=lp) if (SR_LIVE_FILTER_ENABLED and frames.get("5m") is not None) else None
-        sr_bonus = 0.5 if (sr_plan and sr_plan.get("readiness") == "GO") else 0.0
+        sr_plan = sr_levels.analyze_pair_sr(pair_name, frames.get("5m"), frames.get("15m"), frames.get("60m"), live_price=lp) if ((rt["sr_filter"] or rt["early_sr"]) and frames.get("5m") is not None) else None
+        sr_bonus = 0.5 if (rt["sr_filter"] and sr_plan and sr_plan.get("readiness") == "GO") else 0.0
         raw_cands = generate_candidates(pair_name, frames, now, dict(strategies_status), pair_enabled=database.get_pair_strategy_status)
         eligible = _filter_unmuted(raw_cands)
         cands, conf_reason = resolve_confluence(eligible, conflict_mode=rt["conflict_mode"], threshold=rt["confluence_threshold"], expiry_mode=rt["expiry_mode"], sr_bonus=sr_bonus)
-        if not cands and sr_plan:
+        if not cands and sr_plan and rt["early_sr"]:
             early = _filter_unmuted(generate_early_sr_candidates(pair_name, frames, now, dict(strategies_status), sr_plan, pair_enabled=database.get_pair_strategy_status))
             if early:
                 cands = early
@@ -914,7 +1019,9 @@ def analyze_single_pair_report(chat_id, pair_name, ticker_finnhub):
             ok, reason = process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=frames, auto_mode=False)
             if ok:
                 return f"✅ <b>{html.escape(pair_name)}</b>: сигнал сформовано!\nНапрямок: {cand['signal']} · Експірація: <b>{get_strategy_expiration(cand)} ХВ</b>"
-            skipped.append(f"{cand['strategy']}: {reason}")
+            short = str(reason).replace(f"{cand['strategy']}/", "").replace(cand["strategy"], "").strip()
+            if short not in skipped:
+                skipped.append(short)
         diag = diagnose_pair_market(pair_name, frames, now, dict(strategies_status), pair_enabled=database.get_pair_strategy_status, mute_check=database.is_strategy_muted)
         chop_s = f"{diag['chop']:.1f}" if diag["chop"] is not None else "—"
         adx_s = f"{diag['adx']:.1f}" if diag["adx"] is not None else "—"
@@ -932,7 +1039,68 @@ def analyze_single_pair_report(chat_id, pair_name, ticker_finnhub):
             msg += "\n⏭ Відфільтровано: " + html.escape("; ".join(skipped[:3]))
         return msg
     except Exception:
+        logger.exception("Помилка аналізу пари %s", pair_name)
         return f"❌ Помилка під час аналізу {html.escape(pair_name)}."
+
+
+def _sent_since(chat_id, since, pair=None) -> int:
+    return sum(1 for (c, p), ts in list(_LAST_SENT.items()) if c == chat_id and ts >= since and pair in (None, p))
+
+
+def _scan_all_pairs(chat_id) -> int:
+    _warm_scan_caches()
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        return sum(bool(r) for r in executor.map(lambda item: analyze_single_pair(chat_id, item[0], item[1]), list(PAIRS_MAP.items())))
+
+
+def _scan_done_keyboard(target):
+    if target == "ALL":
+        return InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Повторити", callback_data="scan|all"), InlineKeyboardButton("🏠 Меню", callback_data="main_menu")]])
+    return InlineKeyboardMarkup([[InlineKeyboardButton(f"🔄 Ще раз {target}", callback_data=f"scan|pair|{target}")], [InlineKeyboardButton("🔍 Радар", callback_data=f"check_go|{target}"), InlineKeyboardButton("⬅️ Пари", callback_data="scan|menu")]])
+
+
+def _queue_cancel_keyboard(target):
+    return InlineKeyboardMarkup([[InlineKeyboardButton("❌ Скасувати очікування", callback_data=f"qc|{target}")]])
+
+
+def _run_manual_scan(chat_id, msg_id, target):
+    key = (chat_id, target)
+    label = "21 пара" if target == "ALL" else html.escape(target)
+    pair_filter = None if target == "ALL" else target
+    started = time.time()
+
+    def edit(text, markup):
+        try:
+            bot.edit_message_text(chat_id=chat_id, message_id=msg_id, text=text, parse_mode="HTML", reply_markup=markup)
+        except Exception as e:
+            if "not modified" not in str(e).lower():
+                logger.warning("Не вдалося оновити повідомлення скану: %s", e)
+
+    def attempt():
+        if _sent_since(chat_id, started, pair_filter):
+            return True, f"✅ <b>{label}</b>: сигнал уже надіслано."
+        if target == "ALL":
+            count = _scan_all_pairs(chat_id)
+            return count > 0, f"📡 Сканування 21 пари завершено · сигналів: <b>{count}</b>"
+        text = analyze_single_pair_report(chat_id, target, PAIRS_MAP[target])
+        return text.startswith("✅"), text
+
+    def on_wait(close_ts):
+        tz_label, tz_obj = SUPPORTED_TIMEZONES.get(_get_runtime_settings()["timezone"], SUPPORTED_TIMEZONES["Europe/Kyiv"])
+        close_local = datetime.fromtimestamp(close_ts, tz_obj)
+        edit(f"⏳ <b>{label}</b>: зараз умов немає.\nПеревіряю кожне закриття свічки до <b>{close_local:%H:%M} ({html.escape(tz_label)})</b> і надішлю сигнал, щойно він з'явиться.", _queue_cancel_keyboard(target))
+
+    def on_done(found, text, waited):
+        if waited and not found:
+            text += "\n\n⌛ Очікування завершено, сигналу не з'явилось."
+        edit(text, _scan_done_keyboard(target))
+
+    try:
+        if not signal_queue.run(key, _get_runtime_settings()["queue_wait"], attempt, on_wait, on_done):
+            edit(f"⏳ <b>{label}</b>: уже чекаю на сигнал.", _queue_cancel_keyboard(target))
+    except Exception:
+        logger.exception("Помилка ручного скану %s", target)
+        edit("❌ Помилка під час сканування.", _scan_done_keyboard(target))
 
 
 def main_keyboard(chat_id):
@@ -1014,6 +1182,7 @@ def backtest_keyboard(mode="all", rt=None):
         [InlineKeyboardButton(f"🔬 Запустити Lab ({cnt} · {src_lbl} {rt['bt_days']}д)", callback_data="lab_run_tg")],
         [InlineKeyboardButton("🧹 Відсіяти слабкі зараз", callback_data="prune_now"), InlineKeyboardButton("🗑 Видалити відсіяні", callback_data="del_menu|0")],
         [InlineKeyboardButton("🏛 Тест лише Класики (2 стр.)", callback_data="bt_classic")],
+        [InlineKeyboardButton("🏛 Тест лише Класики (2 стр.)", callback_data="bt_classic")],
         [InlineKeyboardButton("🌐 Бектест ВСІХ 21 пар", callback_data=f"bt_go|ALL|{mode}")],
     ]
     row = []
@@ -1045,9 +1214,28 @@ def settings_menu_keyboard(rt=None):
         [InlineKeyboardButton(f"🔬 Lab: {src_lbl} {rt['bt_days']}д · <{pr_pct}%", callback_data="settings|lab"), InlineKeyboardButton(f"🛡 Авто-стоп: <{wr_pct}%", callback_data="settings|thresholds")],
         [InlineKeyboardButton(f"🌐 Сесії, Графік і Пауза (±{rt['news_blackout_mins']}хв)", callback_data="settings|filters")],
         [InlineKeyboardButton(f"⚙️ Стратегії ({len(STRATEGIES_META)})", callback_data="cat|MAIN"), InlineKeyboardButton("🎯 По парах", callback_data="pairs")],
+        [InlineKeyboardButton("🔀 Увімк / Вимк і черга сигналу", callback_data="settings|toggles")],
         [InlineKeyboardButton(f"🧠 ШІ: {ai_lbl}", callback_data="tog_ai_mode"), InlineKeyboardButton("⚙️ Система і скидання", callback_data="settings|system")],
         [InlineKeyboardButton("🏠 Головне меню", callback_data="main_menu")],
     ])
+
+
+def toggles_keyboard(rt=None):
+    rt = rt or _get_runtime_settings()
+    rows = [[InlineKeyboardButton(("✅ " if rt[key] else "❌ ") + title, callback_data=f"tgl|{key}")] for key, (title, _) in TOGGLES.items()]
+    wait = rt["queue_wait"]
+    rows.append([InlineKeyboardButton("⏳ Черга ручного сигналу:", callback_data="noop")])
+    rows.append([InlineKeyboardButton(f"• {name} •" if wait == value else name, callback_data=f"set_queue|{value}") for value, name in ((0, "Вимк"), (5, "до 5 хв"), (15, "до 15 хв"))])
+    rows.append([InlineKeyboardButton("⬅️ Назад до налаштувань", callback_data="settings|main")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _toggles_text():
+    return (
+        "🔀 <b>Увімкнення та вимкнення</b>\n"
+        "✅ — працює, ❌ — вимкнено. Натисніть, щоб змінити.\n"
+        "<b>Черга:</b> якщо при ручному запуску сигналу немає, бот чекає найближчого закриття свічки 5 або 15 хв."
+    )
 
 
 def system_settings_keyboard(rt=None):
@@ -1365,7 +1553,7 @@ def _settings_summary_text(rt=None):
         f"• Сигнали: збіг <b>{rt['conflict_mode']} ≥{rt['confluence_threshold']:.1f}</b> · впевненість <b>≥{rt['min_confidence']}%</b> · Магніт <b>{'ON' if rt['sr_require_near'] else 'OFF'}</b>\n"
         f"• Бектест (Lab): <b>{src_lbl} {rt['bt_days']}д</b> · відсів <b>&lt;{rt['prune_threshold'] * 100:.0f}%</b> (≥{rt['prune_min_trades']} угод)\n"
         f"• Захист: авто-стоп <b>&lt;{rt['wr_threshold'] * 100:.0f}%</b> · пауза <b>{cd_lbl}</b> · графік <b>{sched_lbl}</b>\n"
-        f"• ШІ-помічник: <b>{ai_lbl}</b> · Новини: <b>±{rt['news_blackout_mins']} хв (ON)</b>"
+        f"• ШІ-помічник: <b>{ai_lbl}</b> · Новини: <b>±{rt['news_blackout_mins']} хв ({'ON' if rt['news_filter'] else 'OFF'})</b>"
     )
 
 
@@ -1401,7 +1589,7 @@ def _build_radar_screener():
     results = []
     def _eval_one(pair_name, ticker):
         try:
-            if is_high_impact_news_time(pair_name, blackout_mins=rt["news_blackout_mins"])[0]:
+            if _news_block(pair_name, rt)[0]:
                 return None
             yahoo = normalize_yahoo_ticker(ticker, pair_name)
             df_5m = fetch_5m(ticker, yahoo)
@@ -1479,12 +1667,13 @@ def _health_text() -> str:
     rt = _get_runtime_settings()
     be = 1.0 / (1.0 + rt["payout"])
     tilt = anti_tilt.status()
+    meta_filter.enabled = rt["meta_ml"]
     ml = meta_filter.status(be)
     try:
         active_cnt = len(database.get_pending_signals())
     except Exception:
         active_cnt = "?"
-    if not META_FILTER_ENABLED:
+    if not rt["meta_ml"]:
         ml_line = "OFF"
     elif ml["active"]:
         ml_line = f"ACTIVE ({ml['samples']} угод, OOS {ml['oos_wr']}%)"
@@ -1495,7 +1684,7 @@ def _health_text() -> str:
         "🩺 <b>Healthcheck</b>\n"
         f"• Стратегій: <b>{len(STRATEGIES_META)}</b> | Активних угод: <b>{active_cnt}</b>\n"
         f"• Автоскан чатів: <b>{len(AUTO_SCAN_CHATS)}</b> | Режим: <b>{rt['conflict_mode']}</b> / <b>{rt['expiry_mode']}</b>\n"
-        f"• S/R Live-фільтр: <b>{'ON' if SR_LIVE_FILTER_ENABLED else 'OFF'}</b>\n"
+        f"• S/R Live-фільтр: <b>{'ON' if rt['sr_filter'] else 'OFF'}</b>\n"
         f"• Anti-Tilt: <b>{tilt_line}</b> (поріг {tilt['max_streak']} збитків)\n"
         f"• Meta-ML: <b>{ml_line}</b>"
     )
@@ -1835,17 +2024,27 @@ def handle_callback(update, context):
         elif sub == "all" or (sub == "pair" and len(parts) == 3 and parts[2] in PAIRS_MAP):
             target, msg_id = ("ALL" if sub == "all" else parts[2]), query.message.message_id
             _safe_edit(query, "📡 Перевіряю 21 пару…" if target == "ALL" else f"📡 Аналізую <b>{html.escape(target)}</b>…", parse_mode="HTML")
-            def scan():
-                try:
-                    if target == "ALL":
-                        _warm_scan_caches()
-                        cnt = sum(analyze_single_pair(chat_id, p, t) for p, t in PAIRS_MAP.items())
-                        bot.edit_message_text(chat_id=chat_id, message_id=msg_id, text=f"📡 Сканування 21 пари завершено · сигналів: <b>{cnt}</b>", parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Повторити", callback_data="scan|menu"), InlineKeyboardButton("🏠 Меню", callback_data="main_menu")]]))
-                    else:
-                        bot.edit_message_text(chat_id=chat_id, message_id=msg_id, text=analyze_single_pair_report(chat_id, target, PAIRS_MAP[target]), parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(f"🔄 Ще раз {target}", callback_data=f"scan|pair|{target}")], [InlineKeyboardButton("🔍 Радар", callback_data=f"check_go|{target}"), InlineKeyboardButton("⬅️ Пари", callback_data="scan|menu")]]))
-                except Exception:
-                    bot.edit_message_text(chat_id=chat_id, message_id=msg_id, text="❌ Помилка під час сканування.")
-            threading.Thread(target=scan, daemon=True).start()
+            threading.Thread(target=_run_manual_scan, args=(chat_id, msg_id, target), daemon=True).start()
+    elif action == "qc" and len(parts) == 2 and (parts[1] == "ALL" or parts[1] in PAIRS_MAP):
+        signal_queue.cancel((chat_id, parts[1]))
+        _safe_edit(query, "❌ Очікування сигналу скасовано.", reply_markup=_scan_done_keyboard(parts[1]))
+    elif action == "bt_classic":
+        rt = _get_runtime_settings()
+        _safe_edit(query, f"🏛 Запускаю окремий тест 2 класичних стратегій по 21 парі ({rt['bt_source']} {rt['bt_days']}д)…", parse_mode="HTML")
+        def _run_classic_bt():
+            try:
+                cls_cfg = {"CLASSIC_FLAT_1M": True, "CLASSIC_TREND_5M": True, "session_filter": False, "regime_filter": False}
+                report, stats_rows = run_full_backtest_all_with_stats(
+                    strategies_status=cls_cfg, include_all_strategies=False, payout=rt["payout"],
+                    wr_threshold=rt["wr_threshold"], expiry_mode=rt["expiry_mode"], source=rt["bt_source"], days=rt["bt_days"],
+                )
+                if stats_rows:
+                    database.upsert_backtest_results(stats_rows)
+                send_chunked_html(chat_id, report)
+            except Exception as e:
+                logger.exception("Помилка тесту Класики")
+                bot.send_message(chat_id=chat_id, text=f"❌ Помилка тесту Класики: {html.escape(str(e)[:120])}")
+        threading.Thread(target=_run_classic_bt, daemon=True).start()
     elif action == "bt_classic":
         rt = _get_runtime_settings()
         _safe_edit(query, f"🏛 Запускаю окремий тест 2 класичних стратегій по 21 парі ({rt['bt_source']} {rt['bt_days']}д)…", parse_mode="HTML")
@@ -1878,7 +2077,7 @@ def handle_callback(update, context):
         "stats_clear_ask", "stats_clear_confirm", "db_reset_ask", "db_reset_confirm",
         "autodis_list", "autodis_en", "mute1h", "settings", "set_wr", "set_prune", "set_mintr",
         "set_bt_src", "set_bt_days", "set_conf", "set_cmod", "set_emod", "set_news", "set_tz", "set_minconf", "tog_sr_near",
-        "lab_run_tg", "prune_now", "del_menu", "del_pruned_ask", "del_pruned_confirm",
+        "tgl", "set_queue", "lab_run_tg", "prune_now", "del_menu", "del_pruned_ask", "del_pruned_confirm",
         "del_one", "del_one_ok", "del_restore_ask", "del_restore_confirm", "review",
     ):
         if not require_admin(update):
@@ -1978,9 +2177,11 @@ def handle_callback(update, context):
                     reply_markup=selection_keyboard(rt),
                 )
             elif sub == "filters":
-                _safe_edit(query, f"🌐 <b>Сесії, Режим і карантин новин (±{rt['news_blackout_mins']}хв · завжди ON)</b>", parse_mode="HTML", reply_markup=filters_keyboard(rt))
+                _safe_edit(query, f"🌐 <b>Сесії, Режим і карантин новин (±{rt['news_blackout_mins']}хв · {'ON' if rt['news_filter'] else 'OFF'})</b>", parse_mode="HTML", reply_markup=filters_keyboard(rt))
             elif sub == "tz":
                 _safe_edit(query, f"🕒 <b>Часовий пояс: {rt['timezone']}</b>", parse_mode="HTML", reply_markup=tz_keyboard(rt))
+            elif sub == "toggles":
+                _safe_edit(query, _toggles_text(), parse_mode="HTML", reply_markup=toggles_keyboard(rt))
             elif sub == "system":
                 _safe_edit(query, "⚙️ <b>Система і скидання</b>\nТут знаходяться рідкісні та небезпечні налаштування.", parse_mode="HTML", reply_markup=system_settings_keyboard(rt))
         elif action == "radar_ai" and len(parts) == 2 and parts[1] in PAIRS_MAP:
@@ -2011,6 +2212,20 @@ def handle_callback(update, context):
             database.set_bot_setting("loss_cooldown_limit", str(lim))
             database.set_bot_setting("loss_cooldown_mins", str(mins))
             _safe_edit(query, "🌐 <b>Сесії, Графік і Пауза</b> оновлено:", parse_mode="HTML", reply_markup=filters_keyboard())
+        elif action == "tgl" and len(parts) == 2 and parts[1] in TOGGLES:
+            new_value = not _get_runtime_settings()[parts[1]]
+            database.set_bot_setting(parts[1], "true" if new_value else "false")
+            if parts[1] == "meta_ml":
+                meta_filter.enabled = new_value
+                meta_filter.reset()
+            elif parts[1] == "anti_tilt" and not new_value:
+                anti_tilt.reset()
+            _safe_edit(query, _toggles_text(), parse_mode="HTML", reply_markup=toggles_keyboard())
+        elif action == "set_queue" and len(parts) == 2 and parts[1] in ("0", "5", "15"):
+            database.set_bot_setting("queue_wait", parts[1])
+            if parts[1] == "0":
+                signal_queue.cancel_all()
+            _safe_edit(query, _toggles_text(), parse_mode="HTML", reply_markup=toggles_keyboard())
         elif action == "tog_ai_mode":
             order = ["on", "antitilt", "off"]
             cur = _get_runtime_settings().get("ai_mode", "on")
@@ -2206,7 +2421,9 @@ def main():
         logger.warning("ADMIN_IDS не задано: адмін-команди заблоковано.")
     bot = Bot(token=token)
     database.init_db()
-    AUTO_SCAN_CHATS.update(database.get_autoscan_chats())
+    AUTO_SCAN_CHATS.update(c for c in database.get_autoscan_chats() if is_allowed(c, c))
+    if not ADMIN_IDS and not ALLOWED_CHAT_IDS:
+        logger.warning("ADMIN_IDS і ALLOWED_CHAT_IDS порожні: бот відкритий для всіх.")
     _recover_pending_timers()
     start_finnhub_ws()
     start_background_checker()
@@ -2214,6 +2431,7 @@ def main():
     start_daily_report_loop()
     bot.delete_webhook(drop_pending_updates=True)
     updater = Updater(token=token, use_context=True)
+    updater.dispatcher.add_handler(TypeHandler(Update, access_gate), group=-1)
     updater.dispatcher.add_handler(CommandHandler("start", start))
     updater.dispatcher.add_handler(CommandHandler("menu", handle_menu_command))
     updater.dispatcher.add_handler(CommandHandler("check", handle_check_command))

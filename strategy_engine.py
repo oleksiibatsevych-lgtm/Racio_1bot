@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 BASE_STRATEGY_CATEGORIES = {
     "CORE": "🎯 Ядро: MR + Pullback",
     "CLASSIC": "🏛 Класика (старий бот)",
+    "CLASSIC": "🏛 Класика (старий бот)",
     "REV": "↩️ Базові REV (5m)",
     "MEAN": "🧲 Mean Reversion і Канали",
     "TREND": "📈 Trend & MTF Pullback",
@@ -53,6 +54,9 @@ BASE_STRATEGIES_META = {
     "CORE_MR_15M": {"title": "Core MeanRev 15m", "category": "CORE", "tf": "15m", "tf_min": 15, "exp": 15, "htf": 60, "regime": "RANGE", "priority": 97, "weight": 1.40},
     "CORE_PB_5M": {"title": "Core Pullback 5m", "category": "CORE", "tf": "5m", "tf_min": 5, "exp": 15, "htf": 15, "regime": "TREND", "priority": 96, "weight": 1.35},
     "CORE_PB_15M": {"title": "Core Pullback 15m", "category": "CORE", "tf": "15m", "tf_min": 15, "exp": 30, "htf": 60, "regime": "TREND", "priority": 97, "weight": 1.40},
+    # --- CLASSIC (2) ---
+    "CLASSIC_FLAT_1M": {"title": "Класика Флет 1m (BB+RSI)", "category": "CLASSIC", "tf": "1m", "tf_min": 1, "exp": 5, "htf": None, "regime": "RANGE", "priority": 95, "weight": 1.30},
+    "CLASSIC_TREND_5M": {"title": "Класика Тренд 5m (EMA+Pivot+RSI)", "category": "CLASSIC", "tf": "5m", "tf_min": 5, "exp": 10, "htf": 60, "regime": "TREND", "priority": 95, "weight": 1.30},
     # --- CLASSIC (2) ---
     "CLASSIC_FLAT_1M": {"title": "Класика Флет 1m (BB+RSI)", "category": "CLASSIC", "tf": "1m", "tf_min": 1, "exp": 5, "htf": None, "regime": "RANGE", "priority": 95, "weight": 1.30},
     "CLASSIC_TREND_5M": {"title": "Класика Тренд 5m (EMA+Pivot+RSI)", "category": "CLASSIC", "tf": "5m", "tf_min": 5, "exp": 10, "htf": 60, "regime": "TREND", "priority": 95, "weight": 1.30},
@@ -995,6 +999,19 @@ def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | No
             (adx >= 22.0) & (htf_trend == 1) & (rsi14 < 65.0) & ((c <= bb_lo20 * 1.003) | near_s1 | (rsi14 < 45.0)),
             (adx >= 22.0) & (htf_trend == -1) & (rsi14 > 35.0) & ((c >= bb_up20 * 0.997) | near_r1 | (rsi14 > 55.0)),
         )
+    elif strategy_key == "CLASSIC_FLAT_1M":
+        raw = _sig_array(
+            (adx < 22.0) & (c <= bb_lo20) & (rsi14 < 40.0),
+            (adx < 22.0) & (c >= bb_up20) & (rsi14 > 60.0),
+        )
+    elif strategy_key == "CLASSIC_TREND_5M":
+        piv = ind["pivots"]
+        near_s1 = (~np.isnan(piv["S1"])) & (c <= piv["S1"] * 1.002)
+        near_r1 = (~np.isnan(piv["R1"])) & (c >= piv["R1"] * 0.998)
+        raw = _sig_array(
+            (adx >= 22.0) & (htf_trend == 1) & (rsi14 < 65.0) & ((c <= bb_lo20 * 1.003) | near_s1 | (rsi14 < 45.0)),
+            (adx >= 22.0) & (htf_trend == -1) & (rsi14 > 35.0) & ((c >= bb_up20 * 0.997) | near_r1 | (rsi14 > 55.0)),
+        )
     elif strategy_key in ("CORE_PB_5M", "CORE_PB_15M"):
         trend_ok = (chop <= 48.0) & (adx >= 23.0) & (vol_ratio >= 0.50) & (vol_ratio <= 2.50)
         raw = _sig_array(
@@ -1448,7 +1465,9 @@ def generate_early_sr_candidates(
 
     bar_end_5m = df5.index[-1] + pd.Timedelta(minutes=5)
     secs_to_close = (bar_end_5m - now_ts).total_seconds()
-    late_candle_ok = 0 <= secs_to_close <= 90
+    if secs_to_close < 0:
+        return []  # поточної свічки немає (дані відстають) — ранній вхід неможливий
+    late_candle_ok = secs_to_close <= 90
 
     df1 = _normalize_frame(frames.get("1m"))
     m1_ok = False
@@ -1456,7 +1475,7 @@ def generate_early_sr_candidates(
         closed1 = df1.loc[df1.index + pd.Timedelta(minutes=1) <= now_ts]
         if not closed1.empty:
             last1 = closed1.iloc[-1]
-            m1_ok = (float(last1["Close"]) > float(last1["Open"])) if rec_dir == "CALL" else (float(last1["Close"]) < float(last1["Open"]))
+            m1_ok = (float(last1["close"]) > float(last1["open"])) if rec_dir == "CALL" else (float(last1["close"]) < float(last1["open"]))
 
     if not (late_candle_ok or m1_ok):
         return []
@@ -1499,7 +1518,10 @@ def generate_early_sr_candidates(
     vr_v = float(ind5["vol_ratio"][-1]) if not np.isnan(ind5["vol_ratio"][-1]) else 1.0
 
     return [{
+        "pair": pair_name,
+        "bar_id": f"{pair_name}|5m|{df5.index[-1]}",
         "strategy": primary_key,
+        "strategy_title": meta.get("title", primary_key),
         "title": meta.get("title", primary_key),
         "category": meta.get("category", "CORE"),
         "signal": rec_dir,

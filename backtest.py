@@ -435,7 +435,9 @@ def run_backtest_all_detailed(period="60d", strategies_status=None):
     combined = {False: [], True: []}
     batch_5m = _download_yf_batch("5m", "60d")
     for pair in PAIRS_MAP:
-        df_5m = batch_5m.get(pair) or load_5m(pair)
+        df_5m = batch_5m.get(pair)
+        if df_5m is None or df_5m.empty:
+            df_5m = load_5m(pair)
         if df_5m.empty:
             continue
         for enabled, trades in comparison(pair, df_5m, strategies_status).items():

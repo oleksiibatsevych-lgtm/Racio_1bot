@@ -106,13 +106,17 @@ class MetaFilter:
         self._lock = threading.Lock()
         self._last_train = 0.0
         self._model = None
+        self.enabled = None  # None -> значення з .env; True/False -> кнопка в Telegram
         self._info = self._blank_info()
+
+    def is_on(self) -> bool:
+        return META_FILTER_ENABLED if self.enabled is None else bool(self.enabled)
 
     def _blank_info(self) -> dict:
         return {
-            "enabled": META_FILTER_ENABLED, "active": False, "samples": 0,
+            "enabled": self.is_on(), "active": False, "samples": 0,
             "min_trades": self.min_trades, "min_prob": self.min_prob, "oos_wr": None,
-            "reason": "очікування live-угод" if META_FILTER_ENABLED else "вимкнено",
+            "reason": "очікування live-угод" if self.is_on() else "вимкнено",
         }
 
     def reset(self):
@@ -165,7 +169,7 @@ class MetaFilter:
 
     def evaluate(self, cand: dict, hour_utc: int, break_even: float = 0.5405) -> tuple:
         """Повертає (ok, prob|None, reason). Без активної моделі завжди ok=True."""
-        if not META_FILTER_ENABLED:
+        if not self.is_on():
             return True, None, "вимкнено"
         with self._lock:
             self._maybe_retrain(break_even)
@@ -185,6 +189,6 @@ class MetaFilter:
 
     def status(self, break_even: float = 0.5405) -> dict:
         with self._lock:
-            if META_FILTER_ENABLED:
+            if self.is_on():
                 self._maybe_retrain(break_even)
             return dict(self._info)

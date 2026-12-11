@@ -80,6 +80,7 @@ DEFAULT_DEPOSIT = 0.0
 DEFAULT_RISK_PCT = 0.0
 MAX_ACTIVE_PER_CURRENCY = int(os.environ.get("MAX_ACTIVE_PER_CURRENCY", "2"))
 
+EARLY_SR_ENABLED = os.environ.get("EARLY_SR_ENABLED", "true").lower() in ("1", "true", "yes")
 SR_LIVE_FILTER_ENABLED = os.environ.get("SR_LIVE_FILTER_ENABLED", "true").lower() in ("1", "true", "yes")
 SR_REQUIRE_NEAR = os.environ.get("SR_REQUIRE_NEAR", "false").lower() in ("1", "true", "yes")
 SR_VETO_ATR = float(os.environ.get("SR_VETO_ATR", "0.35"))

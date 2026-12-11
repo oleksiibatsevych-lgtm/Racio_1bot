@@ -82,13 +82,17 @@ def get_1m(symbol: str, now_ts: float = None) -> pd.DataFrame:
 def merge_with_history(
     symbol: str,
     df_hist: pd.DataFrame,
-    lag_min: int = 3,
+    lag_min: int = 0,
     min_bars_alone: int = 40,
     now_ts: float = None,
 ) -> pd.DataFrame:
     if now_ts is None:
         now_ts = time.time()
     ticks = get_1m(symbol, now_ts)
+    # Порожні "дотягнуті" хвилини після останнього справжнього тика не є даними.
+    if not ticks.empty:
+        real = ticks.index[ticks["volume"] > 0]
+        ticks = ticks.loc[: real[-1]] if len(real) else ticks.iloc[0:0]
     hist_empty = df_hist is None or df_hist.empty
 
     if ticks.empty:

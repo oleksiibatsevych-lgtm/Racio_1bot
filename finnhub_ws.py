@@ -4,6 +4,8 @@ import logging
 import re
 import threading
 import time
+from collections import deque
+
 import websocket
 
 from config import FINNHUB_API_KEY, FINNHUB_CONNECT_DELAY_SEC, FINNHUB_TOKEN, PAIRS_MAP
@@ -12,6 +14,9 @@ import tick_candles
 logger = logging.getLogger(__name__)
 
 live_prices = {}
+price_history = {}
+LIVE_PRICE_MAX_AGE_SEC = 30
+HISTORY_SECONDS = 900
 ws_started = False
 is_rate_limited = False
 _stop_event = threading.Event()
@@ -27,12 +32,51 @@ def _scrub_token(text: str) -> str:
 def get_live_price(symbol: str):
     if not symbol:
         return None
+    """Жива ціна лише зі свіжого тика; стара (завислий потік) не повертається."""
     quote = get_live_quote(symbol)
-    return quote[0] if quote else None
+    if not quote or time.time() - quote[1] > LIVE_PRICE_MAX_AGE_SEC:
+        return None
+    return quote[0]
 
 
 def get_live_quote(symbol: str):
     return live_prices.get(str(symbol).strip()) if symbol else None
+
+
+def _remember_tick(symbol: str, price: float, ts: float):
+    """Зберігає останню ціну кожної секунди (для точної ціни на момент експірації)."""
+    hist = price_history.setdefault(symbol, deque(maxlen=HISTORY_SECONDS))
+    if hist and ts < hist[-1][0]:
+        return
+    if hist and int(hist[-1][0]) == int(ts):
+        hist[-1] = (ts, price)
+    else:
+        hist.append((ts, price))
+
+
+def get_price_at(symbol: str, target_ts: float, max_gap: float = 20.0):
+    """Останній тик не пізніше target_ts і не старший за max_gap секунд."""
+    hist = price_history.get(str(symbol).strip())
+    if not hist:
+        return None
+    for ts, price in reversed(list(hist)):
+        if ts <= target_ts:
+            return price if target_ts - ts <= max_gap else None
+    return None
+
+
+def get_data_through(symbol: str):
+    """
+    До якого моменту (epoch) тикові дані пари можна вважати повними.
+    Якщо пара тикала нещодавно, а потік живий, беремо час останнього тика всього потоку.
+    """
+    quote = get_live_quote(symbol)
+    if not quote:
+        return None
+    own_ts = quote[1]
+    if time.time() - own_ts > 90:
+        return own_ts
+    return max(q[1] for q in list(live_prices.values()))
 
 
 def get_ws_health() -> dict:
@@ -56,6 +100,7 @@ def on_message(ws, message):
                 if sym and price:
                     ts = float(item.get("t") or time.time() * 1000) / 1000.0
                     live_prices[sym] = (float(price), ts)
+                    _remember_tick(sym, float(price), ts)
                     _last_tick_ts = time.time()
                     tick_candles.add_tick(sym, price, item.get("t"))
     except Exception as e:
