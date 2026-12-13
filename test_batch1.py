@@ -36,6 +36,9 @@ class QuoteAndSettlementTests(unittest.TestCase):
         with patch.dict(finnhub_ws.live_prices, {}, clear=True), patch.object(tick_candles, "add_tick"):
             finnhub_ws.on_message(None, json.dumps({"type":"trade", "data":[{"s":"TEST", "p":1.2,"t":1700000000000}]}))
             self.assertEqual(finnhub_ws.get_live_quote("TEST"), (1.2, 1700000000.))
+            self.assertIsNone(finnhub_ws.get_live_price("TEST"))  # старий тик не є живою ціною
+            fresh = int(datetime.now(timezone.utc).timestamp() * 1000)
+            finnhub_ws.on_message(None, json.dumps({"type":"trade", "data":[{"s":"TEST", "p":1.2,"t":fresh}]}))
             self.assertEqual(finnhub_ws.get_live_price("TEST"), 1.2)
             self.assertIsNone(finnhub_ws.get_live_quote("missing"))
 

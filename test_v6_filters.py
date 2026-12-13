@@ -120,7 +120,7 @@ def _cand(strategy, signal, adx=20.0, chop=50.0, weight=None):
 
 class ConfluenceTests(unittest.TestCase):
     def test_family_cap_limits_same_category_stack(self):
-        mean_keys = [k for k, m in se.STRATEGIES_META.items() if m["category"] == "MEAN"][:6]
+        mean_keys = [k for k, m in se.STRATEGIES_META.items() if m["category"] == "V2_MR"][:6]
         cands = [_cand(k, "CALL") for k in mean_keys]
         no_cap = se.resolve_confluence(cands, "CONC", 1.0, "FIX", family_cap=0, regime_weighting=False)[0][0]
         capped = se.resolve_confluence(cands, "CONC", 1.0, "FIX", family_cap=2.2, regime_weighting=False)[0][0]
@@ -128,16 +128,16 @@ class ConfluenceTests(unittest.TestCase):
         self.assertLessEqual(capped["confluence_score"], 2.2 + 1e-6)
 
     def test_diversity_beats_single_family(self):
-        mean = [k for k, m in se.STRATEGIES_META.items() if m["category"] == "MEAN"][:4]
-        trend = [k for k, m in se.STRATEGIES_META.items() if m["category"] == "TREND"][:2]
+        mean = [k for k, m in se.STRATEGIES_META.items() if m["category"] == "V2_MR"][:4]
+        trend = [k for k, m in se.STRATEGIES_META.items() if m["regime"] == "TREND"][:2]
         same = se.resolve_confluence([_cand(k, "CALL") for k in mean], "CONC", 0.5, "FIX", family_cap=2.2, regime_weighting=False)[0][0]
         mixed = se.resolve_confluence([_cand(k, "CALL") for k in mean[:2] + trend], "CONC", 0.5, "FIX", family_cap=2.2, regime_weighting=False)[0][0]
         self.assertGreater(mixed["confluence_score"], same["confluence_score"] - 0.6)
-        self.assertEqual(sorted(mixed["agreeing_categories"]), ["MEAN", "TREND"])
+        self.assertEqual(sorted(mixed["agreeing_categories"]), sorted({"V2_MR"} | {se.STRATEGIES_META[k]["category"] for k in trend}))
 
     def test_regime_weighting_demotes_reversion_in_strong_trend(self):
         rev = _cand("REV_RSI14", "CALL", adx=35.0, chop=35.0)
-        trend_key = [k for k, m in se.STRATEGIES_META.items() if m["category"] == "TREND"][0]
+        trend_key = [k for k, m in se.STRATEGIES_META.items() if m["regime"] == "TREND"][0]
         trd = _cand(trend_key, "PUT", adx=35.0, chop=35.0)
         res, _ = se.resolve_confluence([rev, trd], "CONC", 0.1, "FIX", family_cap=2.2, regime_weighting=True)
         self.assertEqual(res[0]["signal"], "PUT")

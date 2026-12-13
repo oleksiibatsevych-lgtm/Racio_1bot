@@ -29,7 +29,8 @@ BASE_STRATEGY_CATEGORIES = {
     "SMC": "🏦 ICT / Smart Money",
     "PA": "🕯 Price Action (Свічки)",
 }
-STRATEGY_CATEGORIES = {**BASE_STRATEGY_CATEGORIES, **EXTENDED_CATEGORIES, **EXTENDED_CATEGORIES_V2}
+_ALL_STRATEGY_CATEGORIES = {**BASE_STRATEGY_CATEGORIES, **EXTENDED_CATEGORIES, **EXTENDED_CATEGORIES_V2}
+STRATEGY_CATEGORIES = dict(_ALL_STRATEGY_CATEGORIES)
 
 GLOBAL_FILTERS = {
     "session_filter": "🌐 Фільтр торгових сесій",
@@ -131,7 +132,22 @@ BASE_STRATEGIES_META = {
     "PA_3LS_5M": {"title": "Three Line Strike 5m", "category": "PA", "tf": "5m", "tf_min": 5, "exp": 15, "htf": None, "regime": "PA", "priority": 85, "weight": 1.10},
 }
 
-FULL_STRATEGIES_META = {**BASE_STRATEGIES_META, **EXTENDED_META, **EXTENDED_META_V2}
+WINNING_25_STRATEGIES = {
+    "CLASSIC_FLAT_1M",
+    "REV_RSI14", "REV_BB3", "REV_RSI7",
+    "DV_OBV_5M", "FVG_IMP_5M", "MR_VWAP_Z_5M", "PA_OOPS_5M",
+    "SM_CHOCH_5M", "SM_OB_RET_5M", "VL_ID_NR4_5M", "VL_NR7_BRK_15M",
+    "V2_CCI150_1M", "V2_CCI150_3M", "V2_CCI150_5M",
+    "V2_ENG3_3M", "V2_IB_BRK_3M", "V2_MACDDIV_3M", "V2_MACDDIV_5M",
+    "V2_NR5_3M", "V2_PIN_BB_1M", "V2_PIN_BB_3M", "V2_RDIV10_3M",
+    "V2_RIBBON_3M", "V2_SRSI_1M",
+}
+FULL_STRATEGIES_META = {
+    k: v for k, v in {**BASE_STRATEGIES_META, **EXTENDED_META, **EXTENDED_META_V2}.items()
+    if k in WINNING_25_STRATEGIES
+}
+_USED_CATEGORIES = {m["category"] for m in FULL_STRATEGIES_META.values()}
+STRATEGY_CATEGORIES = {k: v for k, v in _ALL_STRATEGY_CATEGORIES.items() if k in _USED_CATEGORIES}
 DELETED_FILE = Path(__file__).with_name("deleted_strategies.json")
 _REG_LOCK = threading.RLock()
 

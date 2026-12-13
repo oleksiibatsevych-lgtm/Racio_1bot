@@ -1217,7 +1217,7 @@ def backtest_keyboard(mode="all", rt=None):
         [InlineKeyboardButton(mode_txt, callback_data="bt_menu|" + next_mode)],
         [InlineKeyboardButton(f"🔬 Запустити Lab ({cnt} · {src_lbl} {rt['bt_days']}д)", callback_data="lab_run_tg")],
         [InlineKeyboardButton("🧹 Відсіяти слабкі зараз", callback_data="prune_now"), InlineKeyboardButton("🗑 Видалити відсіяні", callback_data="del_menu|0")],
-        [InlineKeyboardButton("🏛 Тест лише Класики (2 стр.)", callback_data="bt_classic")],
+        [InlineKeyboardButton("🏛 Тест Класики (1 стр.)", callback_data="bt_classic")],
         [InlineKeyboardButton("🌐 Бектест ВСІХ 21 пар", callback_data=f"bt_go|ALL|{mode}")],
         [InlineKeyboardButton("🧪 Повний бектест (як наживо)", callback_data="fbt_menu")],
     ]
@@ -2194,7 +2194,7 @@ def handle_callback(update, context):
         _safe_edit(query, f"🏛 Запускаю окремий тест 2 класичних стратегій по 21 парі ({rt['bt_source']} {rt['bt_days']}д)…", parse_mode="HTML")
         def _run_classic_bt():
             try:
-                cls_cfg = {"CLASSIC_FLAT_1M": True, "CLASSIC_TREND_5M": True, "session_filter": False, "regime_filter": False}
+                cls_cfg = {"CLASSIC_FLAT_1M": True, "session_filter": False, "regime_filter": False}
                 report, stats_rows = run_full_backtest_all_with_stats(
                     strategies_status=cls_cfg, include_all_strategies=False, payout=rt["payout"],
                     wr_threshold=rt["wr_threshold"], expiry_mode=rt["expiry_mode"], source=rt["bt_source"], days=rt["bt_days"],
