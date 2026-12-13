@@ -4,6 +4,7 @@ import re
 
 import numpy as np
 import pandas as pd
+from numpy.lib.stride_tricks import sliding_window_view
 
 from config import normalize_pair_name
 
@@ -99,26 +100,23 @@ def _causal_swings(df: pd.DataFrame, left: int = 3, right: int = 3, weight: floa
     highs = df["high"].to_numpy(dtype=float)
     lows = df["low"].to_numpy(dtype=float)
     n = len(df)
+    size = left + right + 1
+    # ті самі свінги, що й раніше (єдиний максимум/мінімум у вікні), але без циклу по кожній свічці
+    win_h = sliding_window_view(highs, size)
+    win_l = sliding_window_view(lows, size)
+    mid_h = highs[left : n - right]
+    mid_l = lows[left : n - right]
+    is_high = (mid_h == win_h.max(axis=1)) & ((win_h == mid_h[:, None]).sum(axis=1) == 1)
+    is_low = (mid_l == win_l.min(axis=1)) & ((win_l == mid_l[:, None]).sum(axis=1) == 1)
     levels = []
-    for i in range(left, n - right):
-        win_h = highs[i - left : i + right + 1]
-        win_l = lows[i - left : i + right + 1]
+    for k in np.nonzero(is_high | is_low)[0].tolist():
+        i = k + left
         recency = 0.7 + 0.6 * (i / max(1, n - 1))
-        if highs[i] == np.max(win_h) and np.sum(win_h == highs[i]) == 1:
+        if is_high[k]:
             levels.append({"price": float(highs[i]), "kind": "R", "weight": weight * recency, "tag": tag})
-        if lows[i] == np.min(win_l) and np.sum(win_l == lows[i]) == 1:
+        if is_low[k]:
             levels.append({"price": float(lows[i]), "kind": "S", "weight": weight * recency, "tag": tag})
     return levels
-
-
-def _count_body_cuts(df_recent: pd.DataFrame, price: float) -> int:
-    if df_recent is None or df_recent.empty:
-        return 0
-    opens = df_recent["open"].to_numpy(dtype=float)
-    closes = df_recent["close"].to_numpy(dtype=float)
-    lo_b = np.minimum(opens, closes)
-    hi_b = np.maximum(opens, closes)
-    return int(np.sum((lo_b < price) & (price < hi_b)))
 
 
 def _cluster_levels(
@@ -141,13 +139,19 @@ def _cluster_levels(
             cur = [item]
     clusters.append(cur)
 
+    body_lo = body_hi = None
+    if df_recent is not None and not df_recent.empty:
+        opens = df_recent["open"].to_numpy(dtype=float)
+        closes = df_recent["close"].to_numpy(dtype=float)
+        body_lo, body_hi = np.minimum(opens, closes), np.maximum(opens, closes)
+
     supports, resistances = [], []
     for grp in clusters:
         tot_w = sum(x["weight"] for x in grp)
         price = sum(x["price"] * x["weight"] for x in grp) / tot_w
         tags = sorted({x["tag"] for x in grp})
         strength = tot_w + 0.35 * (len(grp) - 1)
-        cuts = _count_body_cuts(df_recent, price) if df_recent is not None else 0
+        cuts = int(np.sum((body_lo < price) & (price < body_hi))) if body_lo is not None else 0
         if cuts >= 3:
             strength *= 0.45
         entry = {
@@ -464,6 +468,7 @@ def analyze_pair_sr(
         "setup_desc": setup_desc,
         "best_dist_atr": round(chosen["dist_atr"], 2) if chosen else None,
         "best_dist_pts": round(chosen["dist_pts"], 1) if chosen else None,
+        "best_touches": int(chosen["level"].get("touches", 1)) if chosen else 0,
         "room_label": ("достатньо простору" if (room_atr_val is not None and round(room_atr_val, 1) >= 1.5) else ("середній запас" if (room_atr_val is not None and round(room_atr_val, 1) >= 1.2) else "тісний коридор")),
         "call_target": {
             "price": _entry_for(best_call["level"]["price"], "CALL", best_call["scope"]),
@@ -514,7 +519,8 @@ def check_sr_live_filter(
         if not is_breakout:
             for lvl in resistances:
                 dist = (lvl["price"] - ref) / atr
-                if -0.1 <= dist <= veto_atr:
+                eff_veto = max(veto_atr, 0.50) if (regime == "TREND" and lvl is sr_plan.get("global_resistance")) else veto_atr
+                if -0.1 <= dist <= eff_veto:
                     return False, f"S/R вето: CALL прямо під опором ({dist:.2f} ATR)"
         for lvl in supports:
             dist = abs(ref - lvl["price"]) / atr
@@ -526,7 +532,8 @@ def check_sr_live_filter(
         if not is_breakout:
             for lvl in supports:
                 dist = (ref - lvl["price"]) / atr
-                if -0.1 <= dist <= veto_atr:
+                eff_veto = max(veto_atr, 0.50) if (regime == "TREND" and lvl is sr_plan.get("global_support")) else veto_atr
+                if -0.1 <= dist <= eff_veto:
                     return False, f"S/R вето: PUT прямо над підтримкою ({dist:.2f} ATR)"
         for lvl in resistances:
             dist = abs(lvl["price"] - ref) / atr

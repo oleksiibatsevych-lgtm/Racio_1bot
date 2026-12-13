@@ -466,7 +466,7 @@ def pair_radar_text(diag: dict, news_status: tuple[bool, str], upcoming_news: li
         f"💲 Ціна: <b>{p_str}</b>{feed_part} · Сесія: <b>{html.escape(sess_disp)}</b>",
         f"🧭 <b>Ринок:</b> {regime_desc}, {vol_desc}{rsi_note} · Новини: {news_line}",
         f"   <i>Старший напрямок: 15 хв {diag.get('trend_15m', '—')} | 1 год {diag.get('trend_60m', '—')}</i>",
-        f"⚙️ Стратегій у роботі: <b>{diag['checked']}</b> (глоб.вимк: {diag['off_global']}, пара: {diag['off_pair']}, сесія: {diag.get('off_session', 0)}, пауза: {diag.get('muted', 0)})",
+        f"⚙️ Стратегій у роботі: <b>{diag['checked']}</b> (глоб.вимк: {diag['off_global']}, пара: {diag['off_pair']}, пауза: {diag.get('muted', 0)}, сесія: {diag.get('off_session', 0)})",
     ]
     if sr_plan and sr_plan.get("ok"):
         def _lvl_str(item):

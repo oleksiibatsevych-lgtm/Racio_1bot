@@ -5,6 +5,9 @@ import io
 import json
 import logging
 import os
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -132,7 +135,21 @@ TOGGLES = {
     "meta_ml": ("🧠 Meta-ML фільтр", META_FILTER_ENABLED),
     "anti_tilt": ("🛑 Anti-Tilt (пауза автоскану)", True),
     "news_filter": ("📰 Пауза під час новин", True),
+    "approved_only": ("✅ Лише перевірені пара+стратегія", False),
 }
+
+BT_DELAYS = ("5", "15", "30", "45", "60")  # секунд від закриття свічки до відкриття угоди вручну
+FULL_BACKTEST_TIMEOUT_SEC = 4 * 3600
+
+
+def _approved_info() -> dict:
+    """Список пар "пара + стратегія", що пройшли повний бектест на нових даних."""
+    try:
+        raw = database.get_all_bot_settings().get("approved_segments")
+        data = json.loads(raw) if raw else {}
+        return {"items": {(str(p), str(k)) for p, k in data.get("items", [])}, "created": str(data.get("created") or "")}
+    except Exception:
+        return {"items": set(), "created": ""}
 
 
 def _is_pair_cooled_down(pair_name: str):
@@ -230,6 +247,7 @@ def _get_runtime_settings():
         "loss_cooldown_mins": 30,
         "ai_mode": "on",
         "queue_wait": 5,
+        "bt_delay": 15,
     }
     defaults.update({key: default for key, (_, default) in TOGGLES.items()})
     try:
@@ -275,6 +293,8 @@ def _get_runtime_settings():
                 defaults[key] = str(raw[key]).lower() in ("1", "true", "yes")
         if str(raw.get("queue_wait")) in ("0", "5", "15"):
             defaults["queue_wait"] = int(raw["queue_wait"])
+        if str(raw.get("bt_delay")) in BT_DELAYS:
+            defaults["bt_delay"] = int(raw["bt_delay"])
     except Exception:
         pass
     return defaults
@@ -855,6 +875,10 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
         return False, "Невідома стратегія"
     if news_is_bad:
         return False, "Пауза через новини"
+    if _get_runtime_settings().get("approved_only"):
+        app_items = _approved_info()["items"]
+        if app_items and (pair_name, cand["strategy"]) not in app_items:
+            return False, "Пара+стратегія не пройшла перевірку бектестом"
     cd_on, cd_mins = _is_pair_cooled_down(pair_name)
     if cd_on:
         return False, f"Охолодження пари ({cd_mins} хв після 2 LOSS)"
@@ -1182,8 +1206,8 @@ def backtest_keyboard(mode="all", rt=None):
         [InlineKeyboardButton(f"🔬 Запустити Lab ({cnt} · {src_lbl} {rt['bt_days']}д)", callback_data="lab_run_tg")],
         [InlineKeyboardButton("🧹 Відсіяти слабкі зараз", callback_data="prune_now"), InlineKeyboardButton("🗑 Видалити відсіяні", callback_data="del_menu|0")],
         [InlineKeyboardButton("🏛 Тест лише Класики (2 стр.)", callback_data="bt_classic")],
-        [InlineKeyboardButton("🏛 Тест лише Класики (2 стр.)", callback_data="bt_classic")],
         [InlineKeyboardButton("🌐 Бектест ВСІХ 21 пар", callback_data=f"bt_go|ALL|{mode}")],
+        [InlineKeyboardButton("🧪 Повний бектест (як наживо)", callback_data="fbt_menu")],
     ]
     row = []
     for pair in PAIRS_MAP:
@@ -1222,7 +1246,11 @@ def settings_menu_keyboard(rt=None):
 
 def toggles_keyboard(rt=None):
     rt = rt or _get_runtime_settings()
-    rows = [[InlineKeyboardButton(("✅ " if rt[key] else "❌ ") + title, callback_data=f"tgl|{key}")] for key, (title, _) in TOGGLES.items()]
+    approved_count = len(_approved_info()["items"])
+    rows = [
+        [InlineKeyboardButton(("✅ " if rt[key] else "❌ ") + title + (f" ({approved_count})" if key == "approved_only" else ""), callback_data=f"tgl|{key}")]
+        for key, (title, _) in TOGGLES.items()
+    ]
     wait = rt["queue_wait"]
     rows.append([InlineKeyboardButton("⏳ Черга ручного сигналу:", callback_data="noop")])
     rows.append([InlineKeyboardButton(f"• {name} •" if wait == value else name, callback_data=f"set_queue|{value}") for value, name in ((0, "Вимк"), (5, "до 5 хв"), (15, "до 15 хв"))])
@@ -1230,11 +1258,38 @@ def toggles_keyboard(rt=None):
     return InlineKeyboardMarkup(rows)
 
 
+def full_backtest_keyboard(rt=None):
+    rt = rt or _get_runtime_settings()
+    cur = str(rt["bt_delay"])
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("⏱ Затримка входу, секунд:", callback_data="noop")],
+        [InlineKeyboardButton(f"• {d} •" if d == cur else d, callback_data=f"fbt_delay|{d}") for d in BT_DELAYS],
+        [InlineKeyboardButton(f"📅 Глибина: {rt['bt_days']}д (змінити)", callback_data="settings|lab")],
+        [InlineKeyboardButton("▶️ Запустити повний бектест", callback_data="fbt_run")],
+        [InlineKeyboardButton(("✅ " if rt["approved_only"] else "❌ ") + f"Лише перевірені ({len(_approved_info()['items'])})", callback_data="tgl|approved_only")],
+        [InlineKeyboardButton("⬅️ Назад", callback_data="bt_menu|all")],
+    ])
+
+
+def _full_backtest_text(rt=None):
+    rt = rt or _get_runtime_settings()
+    info = _approved_info()
+    saved = f"{len(info['items'])} (від {info['created']} UTC)" if info["created"] else "бектест ще не запускався"
+    return (
+        "🧪 <b>Повний бектест (як наживо)</b>\n"
+        "21 пара, ваші увімкнені стратегії та налаштування: консенсус, S/R, паузи, ліміт на валюту.\n"
+        f"Угода відкривається через <b>{rt['bt_delay']} с</b> після закриття свічки.\n"
+        "Дані: Dukascopy, 1 хв. Розрахунок може тривати 30–60 хв і більше; живі сигнали в цей час працюють.\n"
+        f"Список перевірених пара+стратегія: <b>{saved}</b>"
+    )
+
+
 def _toggles_text():
     return (
         "🔀 <b>Увімкнення та вимкнення</b>\n"
         "✅ — працює, ❌ — вимкнено. Натисніть, щоб змінити.\n"
-        "<b>Черга:</b> якщо при ручному запуску сигналу немає, бот чекає найближчого закриття свічки 5 або 15 хв."
+        "<b>Черга:</b> якщо при ручному запуску сигналу немає, бот чекає найближчого закриття свічки 5 або 15 хв.\n"
+        "<b>Лише перевірені:</b> сигнали тільки по парах+стратегіях зі списку повного бектесту. Якщо список порожній, сигналів не буде."
     )
 
 
@@ -1898,6 +1953,100 @@ def _run_backtest_async(chat_id, pair, include_all):
     threading.Thread(target=worker, daemon=True).start()
 
 
+def _full_backtest_job(rt: dict) -> dict:
+    status = dict(strategies_status)
+    enabled = [k for k in STRATEGIES_META if status.get(k, False) or k in ("REV_RSI14", "REV_BB3", "REV_RSI7")]
+    disabled = [[pair, key] for pair in PAIRS_MAP for key in enabled if not database.get_pair_strategy_status(pair, key)]
+    cfg = {key: rt[key] for key in (
+        "payout", "conflict_mode", "expiry_mode", "confluence_threshold", "sr_filter", "sr_require_near",
+        "min_confidence", "anti_tilt", "loss_cooldown_limit", "loss_cooldown_mins", "autoscan_schedule",
+    )}
+    cfg.update({"status": status, "delay_sec": rt["bt_delay"], "max_ccy_exposure": MAX_ACTIVE_PER_CURRENCY})
+    return {"cfg": cfg, "days": rt["bt_days"], "disabled": disabled}
+
+
+def _full_backtest_worker(chat_id, status_msg_id, rt):
+    global _LAB_RUNNING
+
+    def progress(text):
+        try:
+            bot.edit_message_text(chat_id=chat_id, message_id=status_msg_id, text=f"🧪 Повний бектест: {text}")
+        except Exception:
+            pass
+
+    try:
+        folder = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as tmp:
+            job_path, out_path = Path(tmp) / "job.json", Path(tmp) / "result.json"
+            job_path.write_text(json.dumps(_full_backtest_job(rt), ensure_ascii=False), encoding="utf-8")
+            proc = subprocess.Popen(
+                [sys.executable, str(folder / "pipeline_backtest.py"), str(job_path), str(out_path)],
+                cwd=str(folder), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                env=dict(os.environ, PYTHONIOENCODING="utf-8"),
+            )
+            watchdog = threading.Timer(FULL_BACKTEST_TIMEOUT_SEC, proc.kill)
+            watchdog.start()
+            tail_lines = []
+            try:
+                last = 0.0
+                for line in proc.stdout:
+                    s_line = line.strip()
+                    if s_line:
+                        tail_lines.append(s_line)
+                        if len(tail_lines) > 15:
+                            tail_lines.pop(0)
+                    if line.startswith("PROGRESS ") and time.time() - last >= 20:
+                        last = time.time()
+                        progress(line[9:].strip())
+                proc.wait()
+            finally:
+                watchdog.cancel()
+            if proc.returncode != 0 or not out_path.exists():
+                err_tail = next((x for x in reversed(tail_lines) if not x.startswith("PROGRESS ")), "")
+                err_note = f"\nДеталі: {err_tail[:300]}" if err_tail else ""
+                bot.send_message(chat_id=chat_id, text=f"❌ Бектест зупинився (код {proc.returncode}). Найімовірніше забракло пам'яті або часу: зменште глибину історії.{err_note}")
+                return
+            result = json.loads(out_path.read_text(encoding="utf-8"))
+
+        if not result.get("ok"):
+            bot.send_message(chat_id=chat_id, text=f"❌ {result.get('error', 'Бектест не вдався')}")
+            return
+        database.set_bot_setting("approved_segments", json.dumps({"items": result["approved"], "created": result["created"]}, ensure_ascii=False))
+        progress("готово")
+        send_chunked_html(chat_id, result["report"])
+        bot.send_document(
+            chat_id=chat_id, document=io.BytesIO(result["csv"].encode("utf-8-sig")),
+            filename="full_backtest_segments.csv", caption="📊 Пара × стратегія: відбір (A) та перевірка (B)",
+        )
+        bot.send_message(chat_id=chat_id, text=_full_backtest_text(), parse_mode="HTML", reply_markup=full_backtest_keyboard())
+    except Exception:
+        logger.exception("Помилка повного бектесту")
+        try:
+            bot.send_message(chat_id=chat_id, text="❌ Не вдалося виконати повний бектест.")
+        except Exception:
+            pass
+    finally:
+        with _LAB_LOCK:
+            _LAB_RUNNING = False
+
+
+def _run_full_backtest_async(chat_id):
+    global _LAB_RUNNING
+    with _LAB_LOCK:
+        if _LAB_RUNNING:
+            bot.send_message(chat_id=chat_id, text="⏳ Lab або бектест уже виконується. Дочекайтесь завершення.")
+            return False
+        _LAB_RUNNING = True
+    try:
+        message = bot.send_message(chat_id=chat_id, text="🧪 Повний бектест запущено…")
+        threading.Thread(target=_full_backtest_worker, args=(chat_id, message.message_id, _get_runtime_settings()), daemon=True).start()
+    except Exception:
+        with _LAB_LOCK:
+            _LAB_RUNNING = False
+        raise
+    return True
+
+
 def _build_review_context(sig: dict) -> dict:
     enriched = dict(sig)
     try:
@@ -2045,23 +2194,6 @@ def handle_callback(update, context):
                 logger.exception("Помилка тесту Класики")
                 bot.send_message(chat_id=chat_id, text=f"❌ Помилка тесту Класики: {html.escape(str(e)[:120])}")
         threading.Thread(target=_run_classic_bt, daemon=True).start()
-    elif action == "bt_classic":
-        rt = _get_runtime_settings()
-        _safe_edit(query, f"🏛 Запускаю окремий тест 2 класичних стратегій по 21 парі ({rt['bt_source']} {rt['bt_days']}д)…", parse_mode="HTML")
-        def _run_classic_bt():
-            try:
-                cls_cfg = {"CLASSIC_FLAT_1M": True, "CLASSIC_TREND_5M": True, "session_filter": False, "regime_filter": False}
-                report, stats_rows = run_full_backtest_all_with_stats(
-                    strategies_status=cls_cfg, include_all_strategies=False, payout=rt["payout"],
-                    wr_threshold=rt["wr_threshold"], expiry_mode=rt["expiry_mode"], source=rt["bt_source"], days=rt["bt_days"],
-                )
-                if stats_rows:
-                    database.upsert_backtest_results(stats_rows)
-                send_chunked_html(chat_id, report)
-            except Exception as e:
-                logger.exception("Помилка тесту Класики")
-                bot.send_message(chat_id=chat_id, text=f"❌ Помилка тесту Класики: {html.escape(str(e)[:120])}")
-        threading.Thread(target=_run_classic_bt, daemon=True).start()
     elif action == "bt_menu" and len(parts) == 2 and parts[1] in ("all", "act"):
         _safe_edit(query, "🧪 <b>Інтерактивний бектест і Lab</b>", parse_mode="HTML", reply_markup=backtest_keyboard(parts[1]))
     elif action == "bt_go" and len(parts) == 3 and parts[2] in ("all", "act"):
@@ -2077,7 +2209,7 @@ def handle_callback(update, context):
         "stats_clear_ask", "stats_clear_confirm", "db_reset_ask", "db_reset_confirm",
         "autodis_list", "autodis_en", "mute1h", "settings", "set_wr", "set_prune", "set_mintr",
         "set_bt_src", "set_bt_days", "set_conf", "set_cmod", "set_emod", "set_news", "set_tz", "set_minconf", "tog_sr_near",
-        "tgl", "set_queue", "lab_run_tg", "prune_now", "del_menu", "del_pruned_ask", "del_pruned_confirm",
+        "tgl", "set_queue", "fbt_menu", "fbt_delay", "fbt_run", "lab_run_tg", "prune_now", "del_menu", "del_pruned_ask", "del_pruned_confirm",
         "del_one", "del_one_ok", "del_restore_ask", "del_restore_confirm", "review",
     ):
         if not require_admin(update):
@@ -2221,6 +2353,13 @@ def handle_callback(update, context):
             elif parts[1] == "anti_tilt" and not new_value:
                 anti_tilt.reset()
             _safe_edit(query, _toggles_text(), parse_mode="HTML", reply_markup=toggles_keyboard())
+        elif action == "fbt_menu":
+            _safe_edit(query, _full_backtest_text(), parse_mode="HTML", reply_markup=full_backtest_keyboard())
+        elif action == "fbt_delay" and len(parts) == 2 and parts[1] in BT_DELAYS:
+            database.set_bot_setting("bt_delay", parts[1])
+            _safe_edit(query, _full_backtest_text(), parse_mode="HTML", reply_markup=full_backtest_keyboard())
+        elif action == "fbt_run":
+            _run_full_backtest_async(query.message.chat_id)
         elif action == "set_queue" and len(parts) == 2 and parts[1] in ("0", "5", "15"):
             database.set_bot_setting("queue_wait", parts[1])
             if parts[1] == "0":

@@ -13,13 +13,13 @@ from numpy.lib.stride_tricks import sliding_window_view
 import reversion_engine as rev
 from config import CONFLUENCE_FAMILY_CAP, CONFLUENCE_REGIME_WEIGHTING
 from strategies_100 import EXTENDED_CATEGORIES, EXTENDED_META, eval_extended_strategy
+from strategies_100_v2 import EXTENDED_CATEGORIES_V2, EXTENDED_META_V2, eval_extended_v2_strategy
 from trading_sessions import LONDON, NEW_YORK, is_killzone, session_allowed, session_name
 
 logger = logging.getLogger(__name__)
 
 BASE_STRATEGY_CATEGORIES = {
     "CORE": "🎯 Ядро: MR + Pullback",
-    "CLASSIC": "🏛 Класика (старий бот)",
     "CLASSIC": "🏛 Класика (старий бот)",
     "REV": "↩️ Базові REV (5m)",
     "MEAN": "🧲 Mean Reversion і Канали",
@@ -29,7 +29,7 @@ BASE_STRATEGY_CATEGORIES = {
     "SMC": "🏦 ICT / Smart Money",
     "PA": "🕯 Price Action (Свічки)",
 }
-STRATEGY_CATEGORIES = {**BASE_STRATEGY_CATEGORIES, **EXTENDED_CATEGORIES}
+STRATEGY_CATEGORIES = {**BASE_STRATEGY_CATEGORIES, **EXTENDED_CATEGORIES, **EXTENDED_CATEGORIES_V2}
 
 GLOBAL_FILTERS = {
     "session_filter": "🌐 Фільтр торгових сесій",
@@ -54,9 +54,6 @@ BASE_STRATEGIES_META = {
     "CORE_MR_15M": {"title": "Core MeanRev 15m", "category": "CORE", "tf": "15m", "tf_min": 15, "exp": 15, "htf": 60, "regime": "RANGE", "priority": 97, "weight": 1.40},
     "CORE_PB_5M": {"title": "Core Pullback 5m", "category": "CORE", "tf": "5m", "tf_min": 5, "exp": 15, "htf": 15, "regime": "TREND", "priority": 96, "weight": 1.35},
     "CORE_PB_15M": {"title": "Core Pullback 15m", "category": "CORE", "tf": "15m", "tf_min": 15, "exp": 30, "htf": 60, "regime": "TREND", "priority": 97, "weight": 1.40},
-    # --- CLASSIC (2) ---
-    "CLASSIC_FLAT_1M": {"title": "Класика Флет 1m (BB+RSI)", "category": "CLASSIC", "tf": "1m", "tf_min": 1, "exp": 5, "htf": None, "regime": "RANGE", "priority": 95, "weight": 1.30},
-    "CLASSIC_TREND_5M": {"title": "Класика Тренд 5m (EMA+Pivot+RSI)", "category": "CLASSIC", "tf": "5m", "tf_min": 5, "exp": 10, "htf": 60, "regime": "TREND", "priority": 95, "weight": 1.30},
     # --- CLASSIC (2) ---
     "CLASSIC_FLAT_1M": {"title": "Класика Флет 1m (BB+RSI)", "category": "CLASSIC", "tf": "1m", "tf_min": 1, "exp": 5, "htf": None, "regime": "RANGE", "priority": 95, "weight": 1.30},
     "CLASSIC_TREND_5M": {"title": "Класика Тренд 5m (EMA+Pivot+RSI)", "category": "CLASSIC", "tf": "5m", "tf_min": 5, "exp": 10, "htf": 60, "regime": "TREND", "priority": 95, "weight": 1.30},
@@ -134,7 +131,7 @@ BASE_STRATEGIES_META = {
     "PA_3LS_5M": {"title": "Three Line Strike 5m", "category": "PA", "tf": "5m", "tf_min": 5, "exp": 15, "htf": None, "regime": "PA", "priority": 85, "weight": 1.10},
 }
 
-FULL_STRATEGIES_META = {**BASE_STRATEGIES_META, **EXTENDED_META}
+FULL_STRATEGIES_META = {**BASE_STRATEGIES_META, **EXTENDED_META, **EXTENDED_META_V2}
 DELETED_FILE = Path(__file__).with_name("deleted_strategies.json")
 _REG_LOCK = threading.RLock()
 
@@ -379,7 +376,12 @@ def resolve_confluence(
     if calls and puts and (abs(net) < 1e-9 or (len(calls) == len(puts) and abs(net) < 0.35)):
         return [], f"Конфлікт/нічия: {len(calls)} CALL ({call_score:.1f}) vs {len(puts)} PUT ({put_score:.1f})"
     eff_net = abs(net) + max(0.0, float(sr_bonus or 0.0))
-    if eff_net < th:
+    standalone_sr_ok = (
+        max(0.0, float(sr_bonus or 0.0)) > 0.0
+        and not (calls and puts)
+        and any(str(c.get("strategy", "")).startswith(("CLASSIC_", "CORE_")) for c in (calls or puts))
+    )
+    if eff_net < th and not standalone_sr_ok:
         return [], f"Слабка конфлюентність: |{net:+.2f}| < порогу {th:.2f} ({len(calls)} CALL / {len(puts)} PUT)"
 
     win_dir = "CALL" if net > 0 else "PUT"
@@ -721,6 +723,7 @@ def compute_base_indicators(df: pd.DataFrame) -> dict:
 
     return {
         "o": o_np, "h": h_np, "l": l_np, "c": c_np,
+        "v": df["volume"].to_numpy(float) if "volume" in df.columns else np.ones(len(df), dtype=float),
         "atr14": atr14_np, "atr20": atr20.to_numpy(float), "vol_ratio": vol_ratio.to_numpy(float),
         "ema8": ema8.to_numpy(float), "ema21": ema21.to_numpy(float), "ema50": ema50.to_numpy(float), "ema200": ema200.to_numpy(float),
         "sma6": sma6.to_numpy(float), "sma20": sma20.to_numpy(float), "std20": std20.to_numpy(float),
@@ -999,19 +1002,6 @@ def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | No
             (adx >= 22.0) & (htf_trend == 1) & (rsi14 < 65.0) & ((c <= bb_lo20 * 1.003) | near_s1 | (rsi14 < 45.0)),
             (adx >= 22.0) & (htf_trend == -1) & (rsi14 > 35.0) & ((c >= bb_up20 * 0.997) | near_r1 | (rsi14 > 55.0)),
         )
-    elif strategy_key == "CLASSIC_FLAT_1M":
-        raw = _sig_array(
-            (adx < 22.0) & (c <= bb_lo20) & (rsi14 < 40.0),
-            (adx < 22.0) & (c >= bb_up20) & (rsi14 > 60.0),
-        )
-    elif strategy_key == "CLASSIC_TREND_5M":
-        piv = ind["pivots"]
-        near_s1 = (~np.isnan(piv["S1"])) & (c <= piv["S1"] * 1.002)
-        near_r1 = (~np.isnan(piv["R1"])) & (c >= piv["R1"] * 0.998)
-        raw = _sig_array(
-            (adx >= 22.0) & (htf_trend == 1) & (rsi14 < 65.0) & ((c <= bb_lo20 * 1.003) | near_s1 | (rsi14 < 45.0)),
-            (adx >= 22.0) & (htf_trend == -1) & (rsi14 > 35.0) & ((c >= bb_up20 * 0.997) | near_r1 | (rsi14 > 55.0)),
-        )
     elif strategy_key in ("CORE_PB_5M", "CORE_PB_15M"):
         trend_ok = (chop <= 48.0) & (adx >= 23.0) & (vol_ratio >= 0.50) & (vol_ratio <= 2.50)
         raw = _sig_array(
@@ -1048,6 +1038,8 @@ def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | No
                          (ind["ema21"] < ind["ema50"]) & (c < ind["ema50"]) & (k > 65.0) & (k < d) & (_prev(k) >= _prev(d)) & (c < o))
     elif strategy_key in EXTENDED_META:
         raw = eval_extended_strategy(df, strategy_key, ind, htf_trend)
+    elif strategy_key in EXTENDED_META_V2:
+        raw = eval_extended_v2_strategy(df, strategy_key, ind, htf_trend)
     elif strategy_key in ("CRSI_5M", "CRSI_1M"):
         raw = _sig_array((ind["crsi"] < 10.0) & (c > o), (ind["crsi"] > 90.0) & (c < o))
     elif strategy_key in ("VALUE_CH_5M", "VALUE_CH_1M"):
@@ -1186,9 +1178,11 @@ def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | No
     if reg_type == "RANGE":
         reg_ok = liq_ok & (chop >= 50.0) & (adx <= 24.0)
     elif reg_type == "TREND":
-        reg_ok = liq_ok & (chop <= 50.0) & (adx >= 18.0)
+        not_exhausted = (np.abs(c - o) <= 2.2 * atr14) & ((h - l) <= 2.2 * atr14)
+        reg_ok = liq_ok & (chop <= 50.0) & (adx >= 18.0) & not_exhausted
     elif reg_type == "BREAKOUT":
-        reg_ok = liq_ok if strategy_key.startswith("TTM_SQZ") else (liq_ok & (chop <= 55.0))
+        not_exhausted = (np.abs(c - o) <= 2.2 * atr14) & ((h - l) <= 2.2 * atr14)
+        reg_ok = (liq_ok if strategy_key.startswith("TTM_SQZ") else (liq_ok & (chop <= 55.0))) & not_exhausted
     elif reg_type == "SMC":
         if strategy_key.startswith(("LIQ_SWP", "VL_ASIA", "VL_NY")):
             reg_ok = liq_ok & (vol_ratio >= 0.50) & np.array([is_killzone(ts) for ts in ind["index"]], dtype=bool)
@@ -1208,6 +1202,32 @@ def _normalize_frame(df: pd.DataFrame | None) -> pd.DataFrame:
     if out.index.tz is not None:
         out.index = out.index.tz_convert("UTC").tz_localize(None)
     return out.sort_index()
+
+
+def build_candidate(pair_name, strategy_key, meta, bar_open, close_price, sig_val, atr_val, rsi_val, adx_val, chop_val, vr_val, bar_end, age, has_htf) -> dict:
+    """Єдине місце, де формується кандидат: ним користуються і живий скан, і повний бектест."""
+    tf_name, tf_min, htf_min = meta["tf"], meta["tf_min"], meta.get("htf")
+    exp = int(meta["exp"])
+    if strategy_key == "CORE_MR_5M":
+        exp = 5 if vr_val >= 1.15 else (15 if vr_val <= 0.80 else 10)
+    elif strategy_key == "CORE_MR_15M":
+        exp = 15 if vr_val >= 1.10 else 30
+    elif strategy_key == "CORE_PB_5M":
+        exp = 10 if vr_val >= 1.15 else 15
+    elif strategy_key == "CORE_PB_15M":
+        exp = 30 if vr_val >= 1.10 else 45
+    return {
+        "pair": pair_name, "tf": tf_name, "tf_minutes": tf_min, "strategy": strategy_key,
+        "strategy_title": meta["title"], "category": meta["category"],
+        "signal": "CALL" if sig_val > 0 else "PUT", "current_price": close_price,
+        "atr": atr_val, "rsi": rsi_val, "adx": adx_val, "chop": chop_val, "vol_ratio": vr_val,
+        "weight": meta.get("weight", 1.0), "bar_id": f"{pair_name}|{tf_name}|{bar_open}",
+        "bar_end": bar_end, "bar_age_sec": age, "exp_range": (exp, exp), "suggested_exp": exp,
+        "session": session_name(bar_end), "confirmations": 1 if has_htf else 0,
+        "confirmation_names": [f"HTF_{htf_min}m"] if htf_min else [],
+        "regime": meta["regime"], "priority": meta["priority"],
+        "reason": f"{meta['title']} ({tf_name}), CHOP={chop_val:.1f}, ADX={adx_val:.1f}, exp={exp} хв",
+    }
 
 
 def generate_all_candidates(pair_name: str, frames: dict[str, pd.DataFrame], now, strategies_status: dict | None = None, pair_enabled=None) -> list[dict]:
@@ -1279,28 +1299,10 @@ def generate_all_candidates(pair_name: str, frames: dict[str, pd.DataFrame], now
         chop_val = float(ind["chop"][-1]) if not np.isnan(ind["chop"][-1]) else 50.0
         adx_val = float(ind["adx"][-1]) if not np.isnan(ind["adx"][-1]) else 20.0
         vr_val = float(ind["vol_ratio"][-1]) if not np.isnan(ind["vol_ratio"][-1]) else 1.0
-        exp = int(meta["exp"])
-        if strategy_key == "CORE_MR_5M":
-            exp = 5 if vr_val >= 1.15 else (15 if vr_val <= 0.80 else 10)
-        elif strategy_key == "CORE_MR_15M":
-            exp = 15 if vr_val >= 1.10 else 30
-        elif strategy_key == "CORE_PB_5M":
-            exp = 10 if vr_val >= 1.15 else 15
-        elif strategy_key == "CORE_PB_15M":
-            exp = 30 if vr_val >= 1.10 else 45
-
-        candidates.append({
-            "pair": pair_name, "tf": tf_name, "tf_minutes": tf_min, "strategy": strategy_key,
-            "strategy_title": meta["title"], "category": meta["category"],
-            "signal": "CALL" if sig_val > 0 else "PUT", "current_price": float(closed["close"].iloc[-1]),
-            "atr": atr_val, "rsi": rsi_val, "adx": adx_val, "chop": chop_val, "vol_ratio": vr_val,
-            "weight": meta.get("weight", 1.0), "bar_id": f"{pair_name}|{tf_name}|{closed.index[-1]}",
-            "bar_end": bar_end, "bar_age_sec": age, "exp_range": (exp, exp), "suggested_exp": exp,
-            "session": session_name(bar_end), "confirmations": 1 if htf_ctx is not None else 0,
-            "confirmation_names": [f"HTF_{htf_min}m"] if htf_min else [],
-            "regime": meta["regime"], "priority": meta["priority"],
-            "reason": f"{meta['title']} ({tf_name}), CHOP={chop_val:.1f}, ADX={adx_val:.1f}, exp={exp} хв",
-        })
+        candidates.append(build_candidate(
+            pair_name, strategy_key, meta, closed.index[-1], float(closed["close"].iloc[-1]), sig_val,
+            atr_val, rsi_val, adx_val, chop_val, vr_val, bar_end, age, htf_ctx is not None,
+        ))
 
     candidates.sort(key=lambda c: (c.get("priority", 50), c.get("confirmations", 0)), reverse=True)
     return candidates
@@ -1505,7 +1507,9 @@ def generate_early_sr_candidates(
         elif sv < 0:
             (agreeing if rec_dir == "PUT" else opposing).append(strategy_key)
 
-    if len(agreeing) < 2 or opposing:
+    is_strong_global = (sr_plan.get("recommended_scope") == "GLOBAL") and (int(sr_plan.get("best_touches") or 0) >= 5) and m1_ok
+    min_votes = 1 if is_strong_global else 2
+    if len(agreeing) < min_votes or opposing:
         return []
 
     primary_key = agreeing[0]
