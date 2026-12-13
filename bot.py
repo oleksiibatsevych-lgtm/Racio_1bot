@@ -140,7 +140,7 @@ TOGGLES = {
 }
 
 BT_DELAYS = ("5", "15", "30", "45", "60")  # секунд від закриття свічки до відкриття угоди вручну
-FULL_BACKTEST_TIMEOUT_SEC = 4 * 3600
+FULL_BACKTEST_TIMEOUT_SEC = 12 * 3600
 
 
 def _approved_info() -> dict:
