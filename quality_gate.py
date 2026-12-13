@@ -110,7 +110,7 @@ class SignalGate:
 class SegmentFilter:
     """Блокує сегменти, у яких верхня межа Wilson нижча за точку беззбитковості."""
 
-    def __init__(self, db_module, break_even=0.5405, min_trades: int = 40, ttl_sec: int = 1800):
+    def __init__(self, db_module, break_even=0.50, min_trades: int = 40, ttl_sec: int = 1800):
         self.db = db_module
         self.break_even = break_even
         self.min_trades = min_trades

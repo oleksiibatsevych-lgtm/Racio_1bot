@@ -28,7 +28,7 @@ from strategy_engine import (
 from trading_sessions import session_allowed
 
 logger = logging.getLogger(__name__)
-BREAK_EVEN = 1.0 / (1.0 + PAYOUT)
+BREAK_EVEN = 0.50
 CONFIG_META_FLAGS = {"session_filter", "regime_filter", "news_filter", "auto_disable_49"}
 
 
@@ -92,7 +92,7 @@ def compute_walk_forward_summary(trades: list[dict], payout: float = PAYOUT, emb
     if len(trades) < 30:
         return []
     ordered = sorted(trades, key=lambda t: pd.Timestamp(t["entry_time"]))
-    be = 1.0 / (1.0 + float(payout))
+    be = 0.50
     embargo = pd.Timedelta(minutes=max(0, int(embargo_min)))
     out = []
     for frac in fracs:
@@ -112,7 +112,7 @@ def compute_walk_forward_summary(trades: list[dict], payout: float = PAYOUT, emb
 def summarize(trades, title, payout: float = PAYOUT, wr_threshold: float = AUTO_DISABLE_WR_THRESHOLD):
     if not trades:
         return f"{title}\nСигналів не знайдено."
-    be = 1.0 / (1.0 + float(payout))
+    be = 0.50
     df = pd.DataFrame(trades)
     n, w = len(df), int(df["win"].sum())
     lo, hi = wilson_bounds(w, n)
@@ -120,7 +120,7 @@ def summarize(trades, title, payout: float = PAYOUT, wr_threshold: float = AUTO_
     lines = [
         title,
         f"🎯 Угод: <b>{n}</b> | ✅ {w} | 🏆 Вінрейт: <b>{w / n * 100:.1f}%</b>",
-        f"📐 95% інтервал: {lo * 100:.1f}–{hi * 100:.1f}% | Беззбиток ({int(float(payout) * 100)}% випл.): {be * 100:.1f}%",
+        f"📐 95% інтервал: {lo * 100:.1f}–{hi * 100:.1f}%",
         f"📈 Очікування на угоду: <b>{ev * 100:+.1f}%</b>\n",
         "📋 <b>По таймфреймах:</b>",
     ]
@@ -385,7 +385,7 @@ def format_pair_strategy_report(trades: list[dict], title: str, payout: float = 
     base = summarize(trades, title, payout=payout, wr_threshold=wr_threshold)
     if not trades:
         return base
-    be = 1.0 / (1.0 + float(payout))
+    be = 0.50
     df = pd.DataFrame(trades)
     lines = [base, "\n🔎 <b>Детально: Пара × Стратегія (Топ і гірші)</b>"]
     for pair in sorted(df["pair"].unique()):

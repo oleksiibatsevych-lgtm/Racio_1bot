@@ -52,5 +52,15 @@ class PipelineTests(unittest.TestCase):
         self.assertAlmostEqual(d.price(10, 60), d.close1[10])
 
 
+    def test_best_expiry_selection(self):
+        trades = [
+            {"t": i * 600, "pair": "EUR/USD", "strategy": "CORE_MR_5M", "tf": "5m", "signal": "CALL", "exp": 10,
+             "win": True, "win_ideal": True, "win_dyn": (i % 5 != 0), "win_fix": (i % 2 == 0)}
+            for i in range(40)
+        ]
+        sel = pb.select_segments(trades, 0.85)
+        self.assertEqual(sel["best_expiry"].get("EUR/USD|CORE_MR_5M"), "DYN")
+
+
 if __name__ == "__main__":
     unittest.main()

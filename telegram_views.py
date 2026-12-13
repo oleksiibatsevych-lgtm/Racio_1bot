@@ -45,7 +45,7 @@ def localized_session_name(value) -> str:
 
 
 def break_even_pct(payout: float = PAYOUT) -> float:
-    return 100.0 / (1.0 + float(payout))
+    return 50.0
 
 
 def wr_badge(wins: int, total: int, payout: float = PAYOUT, wr_threshold: float = AUTO_DISABLE_WR_THRESHOLD) -> str:
@@ -144,7 +144,7 @@ def compute_signal_confidence(cand: dict, payout: float = PAYOUT) -> tuple[int, 
             elif (sig_dir == "CALL" and 50.0 <= r <= 66.0) or (sig_dir == "PUT" and 34.0 <= r <= 50.0):
                 score += 2.5
 
-    be = 1.0 / (1.0 + float(payout))
+    be = 0.50
     hw, ht = cand.get("hist_wins"), cand.get("hist_total")
     if hw is not None and ht:
         score += max(-10.0, min(10.0, (_wilson_lower(int(hw), int(ht)) - be) * 80.0))

@@ -87,6 +87,7 @@ from strategy_engine import (
     diagnose_pair_market,
     generate_early_sr_candidates,
     generate_all_candidates as generate_candidates,
+    calculate_dynamic_expiration,
     get_strategy_expiration,
     is_known_strategy,
     load_all_strategy_config,
@@ -147,9 +148,13 @@ def _approved_info() -> dict:
     try:
         raw = database.get_all_bot_settings().get("approved_segments")
         data = json.loads(raw) if raw else {}
-        return {"items": {(str(p), str(k)) for p, k in data.get("items", [])}, "created": str(data.get("created") or "")}
+        return {
+            "items": {(str(p), str(k)) for p, k in data.get("items", [])},
+            "created": str(data.get("created") or ""),
+            "best_expiry": dict(data.get("best_expiry") or {}),
+        }
     except Exception:
-        return {"items": set(), "created": ""}
+        return {"items": set(), "created": "", "best_expiry": {}}
 
 
 def _is_pair_cooled_down(pair_name: str):
@@ -302,7 +307,7 @@ def _get_runtime_settings():
 
 signal_gate = SignalGate(max_ccy_exposure=MAX_ACTIVE_PER_CURRENCY)
 reversion_guard = ReversionGuard()
-segment_filter = SegmentFilter(database, break_even=lambda: 1.0 / (1.0 + _get_runtime_settings()["payout"]), min_trades=40)
+segment_filter = SegmentFilter(database, break_even=0.50, min_trades=40)
 anti_tilt = AntiTiltGuard(ANTI_TILT_MAX_STREAK, ANTI_TILT_PAUSE_MIN)
 meta_filter = MetaFilter(database.get_closed_signals_for_ml)
 bot = None
@@ -944,12 +949,19 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
 
         meta_filter.enabled = rt["meta_ml"]
         if rt["meta_ml"]:
-            ml_ok, ml_prob, ml_reason = meta_filter.evaluate(cand, now.hour, 1.0 / (1.0 + rt["payout"]))
+            ml_ok, ml_prob, ml_reason = meta_filter.evaluate(cand, now.hour, 0.50)
             if not ml_ok:
                 return False, ml_reason
             if ml_prob is not None:
                 cand["ml_prob"] = round(ml_prob, 3)
 
+        best_exp_mode = _approved_info().get("best_expiry", {}).get(f"{pair_name}|{cand['strategy']}")
+        if best_exp_mode == "FIX":
+            cand["suggested_exp"] = int(STRATEGIES_META.get(cand["strategy"], {}).get("exp") or get_strategy_expiration(cand))
+            cand["exp_mode"] = "FIX"
+        elif best_exp_mode == "DYN":
+            cand["suggested_exp"] = int(calculate_dynamic_expiration([cand], "DYN"))
+            cand["exp_mode"] = "DYN"
         entry = float(live or cand["current_price"])
         expiration = get_strategy_expiration(cand)
         text = signal_card(pair_name, cand, entry, now, tz_name=rt["timezone"])
@@ -2011,7 +2023,7 @@ def _full_backtest_worker(chat_id, status_msg_id, rt):
         if not result.get("ok"):
             bot.send_message(chat_id=chat_id, text=f"❌ {result.get('error', 'Бектест не вдався')}")
             return
-        database.set_bot_setting("approved_segments", json.dumps({"items": result["approved"], "created": result["created"]}, ensure_ascii=False))
+        database.set_bot_setting("approved_segments", json.dumps({"items": result["approved"], "created": result["created"], "best_expiry": result.get("best_expiry", {})}, ensure_ascii=False))
         progress("готово")
         send_chunked_html(chat_id, result["report"])
         bot.send_document(

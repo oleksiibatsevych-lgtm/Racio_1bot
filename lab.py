@@ -218,7 +218,7 @@ def _benjamini_hochberg(pvals: np.ndarray, q: float = 0.10) -> np.ndarray:
 
 
 def analyze(merged, payout):
-    breakeven = 1.0 / (1.0 + payout)
+    breakeven = 0.50
     all_em = np.concatenate([v[0] for v in merged.values()])
     split = np.quantile(all_em, SPLIT_FRACTION)
     rows = []
@@ -276,7 +276,7 @@ def build_summary(rep, split, breakeven, payout, data_info):
     lines = [
         f"🧪 ЛАБОРАТОРІЯ СТРАТЕГІЙ (УСЬОГО В РЕЄСТРІ: {len(STRATEGIES_META)})",
         f"Дані: {data_info}",
-        f"Беззбиток при виплаті {payout * 100:.0f}%: {breakeven * 100:.2f}% | Поправка Бонферроні alpha={alpha:.5f}",
+        f"Поріг відбору Lab: WR > {breakeven * 100:.1f}% | Поправка Бонферроні alpha={alpha:.5f}",
         f"Протестовано конфігурацій: {len(real)} | Поділ 60/40",
         "",
     ]

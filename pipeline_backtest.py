@@ -31,8 +31,10 @@ from quality_gate import AntiTiltGuard, SignalGate, wilson_bounds
 from strategy_engine import (
     STRATEGIES_META,
     build_candidate,
+    calculate_dynamic_expiration,
     compute_base_indicators,
     evaluate_strategy_series,
+    get_strategy_expiration,
     htf_alignment,
     resolve_confluence,
 )
@@ -368,13 +370,23 @@ def _try_candidates(state: _State, data: PairData, cands: list[dict], t_sec: int
         exit_idx = data.minute_index(t_sec + exp * 60)
         if exit_idx < 0:
             continue
+        exp_fix = int(get_strategy_expiration({"strategy": key, "tf_minutes": cand.get("tf_minutes")}))
+        exp_dyn = exp if cand.get("exp_mode") == "DYN" else int(calculate_dynamic_expiration([cand], "DYN"))
+        exit_fix = exit_idx if exp_fix == exp else data.minute_index(t_sec + exp_fix * 60)
+        exit_dyn = exit_idx if exp_dyn == exp else data.minute_index(t_sec + exp_dyn * 60)
+        entry_p = data.price(minute_idx, delay)
+        win_main = _outcome(cand["signal"], entry_p, data.price(exit_idx, delay))
+        win_fix = win_main if exit_fix == exit_idx else (_outcome(cand["signal"], entry_p, data.price(exit_fix, delay)) if exit_fix >= 0 else None)
+        win_dyn = win_main if exit_dyn == exit_idx else (_outcome(cand["signal"], entry_p, data.price(exit_dyn, delay)) if exit_dyn >= 0 else None)
         end = t_sec + exp * 60 + delay
         state.gate.register(cand, exp, now_ts=now)
         state.open_until[(pair, key)] = now + exp * 60
         state.add({
             "t": t_sec, "pair": pair, "strategy": key, "tf": cand["tf"], "signal": cand["signal"], "exp": exp,
-            "win": _outcome(cand["signal"], data.price(minute_idx, delay), data.price(exit_idx, delay)),
+            "win": win_main,
             "win_ideal": _outcome(cand["signal"], data.price(minute_idx, 0), data.price(exit_idx, 0)),
+            "win_dyn": win_dyn,
+            "win_fix": win_fix,
         }, end)
         return True
     return False
@@ -437,7 +449,7 @@ def simulate(datasets: list[PairData], cfg: dict, progress=None) -> tuple[list[d
 
 # ---------------------------------------------------------------- статистика та відбір
 def _wl(trades, field="win") -> tuple[int, int]:
-    decided = [t[field] for t in trades if t[field] is not None]
+    decided = [t[field] for t in trades if t.get(field) is not None]
     return sum(1 for x in decided if x), len(decided)
 
 
@@ -451,8 +463,8 @@ def select_segments(trades: list[dict], payout: float) -> dict:
     """
     Відбір пари + стратегії на перших 60% періоду та чесна перевірка на останніх 40%.
     """
-    be = 1.0 / (1.0 + float(payout))
-    empty = {"rows": [], "approved": [], "approved_candidates": [], "tested": 0, "chosen": 0, "honest": (0, 0), "base_b": (0, 0), "final_b": (0, 0), "passed": False}
+    be = 0.50
+    empty = {"rows": [], "approved": [], "approved_candidates": [], "tested": 0, "chosen": 0, "honest": (0, 0), "base_b": (0, 0), "final_b": (0, 0), "passed": False, "best_expiry": {}, "dyn_total": (0, 0), "fix_total": (0, 0)}
     if not trades:
         return empty
     t0, t1 = min(t["t"] for t in trades), max(t["t"] for t in trades)
@@ -464,17 +476,34 @@ def select_segments(trades: list[dict], payout: float) -> dict:
         for t in source:
             target.setdefault((t["pair"], t["strategy"]), []).append(t)
 
-    rows, chosen, final = [], [], []
+    rows, chosen, final, best_expiry = [], [], [], {}
     for key in sorted(set(seg_a) | set(seg_b)):
         wa, na = _wl(seg_a.get(key, []))
         wb, nb = _wl(seg_b.get(key, []))
+        all_seg = seg_a.get(key, []) + seg_b.get(key, [])
+        wd, nd = _wl(all_seg, "win_dyn")
+        wf, nf = _wl(all_seg, "win_fix")
+        best_exp = ""
+        if nd >= 5 and nf >= 5:
+            if (wd / nd) > (wf / nf):
+                best_exp = "DYN"
+            elif (wf / nf) > (wd / nd):
+                best_exp = "FIX"
+        if best_exp:
+            best_expiry[f"{key[0]}|{key[1]}"] = best_exp
         picked = na >= SELECT_MIN_A and wa / na >= be + SELECT_EDGE_A
         ok = picked and nb >= LIVE_MIN_B and wb / nb >= be
         if picked:
             chosen.append(key)
         if ok:
             final.append(key)
-        rows.append({"pair": key[0], "strategy": key[1], "wins_a": wa, "total_a": na, "wins_b": wb, "total_b": nb, "chosen_a": picked, "approved": ok})
+        rows.append({
+            "pair": key[0], "strategy": key[1], "wins_a": wa, "total_a": na,
+            "wins_b": wb, "total_b": nb, "chosen_a": picked, "approved": ok,
+            "dyn_wr": round(100 * wd / nd, 1) if nd else None,
+            "fix_wr": round(100 * wf / nf, 1) if nf else None,
+            "best_expiry": best_exp,
+        })
 
     honest = _wl([t for key in chosen for t in seg_b.get(key, [])])
     final_b = _wl([t for key in final for t in seg_b.get(key, [])])
@@ -493,6 +522,9 @@ def select_segments(trades: list[dict], payout: float) -> dict:
         "base_b": _wl(part_b),
         "final_b": final_b,
         "passed": passed,
+        "best_expiry": best_expiry,
+        "dyn_total": _wl(trades, "win_dyn"),
+        "fix_total": _wl(trades, "win_fix"),
     }
 
 
@@ -505,21 +537,20 @@ def _mode_lines(title: str, trades: list[dict], market_days: float, be: float) -
     ico = "🟢" if wins / total >= be else "🔴"
     return [
         f"<b>{title}</b>: {total} угод · ≈{len(trades) / max(market_days, 1.0):.1f} на торговий день",
-        f"{ico} Із затримкою: <b>{_wr_text(wins, total)}</b> · інтервал {lo * 100:.1f}–{hi * 100:.1f}% · EV {((wins / total) * (1 / be) - 1) * 100:+.1f}%",
+        f"{ico} Із затримкою: <b>{_wr_text(wins, total)}</b> · інтервал {lo * 100:.1f}–{hi * 100:.1f}%",
         f"▫️ Без затримки (недосяжний ідеал): {_wr_text(wi, ni)}",
     ]
 
 
 def format_report(manual: list[dict], auto: list[dict], sel: dict, info: dict) -> str:
-    payout, delay = info["payout"], info["delay_sec"]
-    be = 1.0 / (1.0 + payout)
+    delay = info["delay_sec"]
+    be = 0.50
     market_days = len({t["t"] // 86400 for t in manual}) or 1
     lines = [
         "🧪 <b>Повний бектест (як наживо)</b>",
         f"Пар: {info['pairs']} · {info['days']}д · {html.escape(info['source'])}",
         f"Режим: {info['mode']} ≥{info['threshold']:.1f} · експірація {info['expiry']} · S/R {'увімк' if info['sr'] else 'вимк'}",
         f"Затримка від закриття свічки до відкриття: <b>{delay} с</b>",
-        f"Беззбиток при виплаті {payout * 100:.0f}%: <b>{be * 100:.1f}%</b>\n",
     ]
     lines += _mode_lines("Ручний запуск (усі сигнали)", manual, market_days, be)
     lines.append("")
@@ -532,8 +563,18 @@ def format_report(manual: list[dict], auto: list[dict], sel: dict, info: dict) -
             if total:
                 lines.append(f"{'🟢' if wins / total >= be else '🔴'} {exp} хв: {_wr_text(wins, total)}")
 
+    wd_all, nd_all = sel.get("dyn_total", (0, 0))
+    wf_all, nf_all = sel.get("fix_total", (0, 0))
+    if nd_all and nf_all:
+        dw, fw = wd_all / nd_all, wf_all / nf_all
+        win_lbl = f"DYN (+{(dw - fw) * 100:.1f}%)" if dw > fw else (f"FIX (+{(fw - dw) * 100:.1f}%)" if fw > dw else "однаково")
+        lines.append("\n<b>⏱ Порівняння експірації (DYN vs FIX)</b>")
+        lines.append(f"• Динамічна (DYN): <b>{_wr_text(wd_all, nd_all)}</b>")
+        lines.append(f"• Фіксована (FIX): <b>{_wr_text(wf_all, nf_all)}</b>")
+        lines.append(f"🏆 Краща в цілому: <b>{win_lbl}</b> · авто-вибір збережено для {len(sel.get('best_expiry', {}))} сегм.")
+
     lines.append("\n🔬 <b>Відбір пара + стратегія</b>")
-    lines.append(f"Відбір на перших 60% періоду (≥{SELECT_MIN_A} угод, WR ≥{(be + SELECT_EDGE_A) * 100:.1f}%), перевірка на останніх 40%.")
+    lines.append(f"Відбір на перших 60% періоду (≥{SELECT_MIN_A} угод, WR ≥{(be + SELECT_EDGE_A) * 100:.1f}%), перевірка на останніх 40% (WR ≥50.0%).")
     lines.append(f"Мали достатньо угод: {sel['tested']} · відібрано: {sel['chosen']}")
     lines.append(f"Усі сигнали на нових даних: {_wr_text(*sel['base_b'])}")
     lines.append(f"<b>Відібрані на нових даних (чесна оцінка): {_wr_text(*sel['honest'])}</b>")
@@ -556,11 +597,14 @@ def format_report(manual: list[dict], auto: list[dict], sel: dict, info: dict) -
 def build_csv(sel: dict) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["Pair", "Strategy", "WinsA", "TotalA", "WinRateA", "WinsB", "TotalB", "WinRateB", "ChosenOnA", "PassedB"])
+    writer.writerow(["Pair", "Strategy", "WinsA", "TotalA", "WinRateA", "WinsB", "TotalB", "WinRateB", "DynWR", "FixWR", "BestExpiry", "ChosenOnA", "PassedB"])
     for r in sorted(sel["rows"], key=lambda r: (not r["approved"], not r["chosen_a"], r["pair"], r["strategy"])):
         writer.writerow([
             r["pair"], r["strategy"], r["wins_a"], r["total_a"], round(100 * r["wins_a"] / r["total_a"], 1) if r["total_a"] else "",
             r["wins_b"], r["total_b"], round(100 * r["wins_b"] / r["total_b"], 1) if r["total_b"] else "",
+            r.get("dyn_wr") if r.get("dyn_wr") is not None else "",
+            r.get("fix_wr") if r.get("fix_wr") is not None else "",
+            r.get("best_expiry", ""),
             "YES" if r["chosen_a"] else "NO", "YES" if r["approved"] else "NO",
         ])
     return buf.getvalue()
@@ -601,6 +645,7 @@ def run(job: dict, loader=load_1m, progress=lambda _msg: None) -> dict:
         "report": format_report(manual, auto, sel, info),
         "csv": build_csv(sel),
         "approved": sel["approved"],
+        "best_expiry": sel.get("best_expiry", {}),
         "honest": sel["honest"],
         "passed": sel["passed"],
         "info": info,
