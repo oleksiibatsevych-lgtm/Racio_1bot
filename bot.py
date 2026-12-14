@@ -248,6 +248,7 @@ def _get_runtime_settings():
         "min_confidence": int(MIN_CONFIDENCE_PCT),
         "sr_require_near": bool(SR_REQUIRE_NEAR),
         "autoscan_schedule": "24_5",
+        "autoscan_offset_sec": 1,
         "loss_cooldown_limit": 2,
         "loss_cooldown_mins": 30,
         "ai_mode": "on",
@@ -287,6 +288,8 @@ def _get_runtime_settings():
             defaults["sr_require_near"] = str(raw["sr_require_near"]).lower() in ("1", "true", "yes")
         if raw.get("autoscan_schedule") in ("24_5", "active_sessions"):
             defaults["autoscan_schedule"] = raw["autoscan_schedule"]
+        if str(raw.get("autoscan_offset_sec")) in ("1", "3", "5"):
+            defaults["autoscan_offset_sec"] = int(raw["autoscan_offset_sec"])
         if "loss_cooldown_limit" in raw:
             defaults["loss_cooldown_limit"] = max(0, min(5, int(float(raw["loss_cooldown_limit"]))))
         if "loss_cooldown_mins" in raw:
@@ -622,7 +625,7 @@ def start_auto_scanner_loop():
                 if AUTO_SCAN_CHATS:
                     rt_as = _get_runtime_settings()
                     if rt_as.get("autoscan_schedule") == "active_sessions" and session_name(get_utc_now()) not in ("London", "Overlap", "NY"):
-                        time.sleep(max(1.0, 63.0 - (time.time() % 60)))
+                        time.sleep(max(1.0, (60.0 + float(_get_runtime_settings().get("autoscan_offset_sec", 1))) - (time.time() % 60)))
                         continue
                     tilt_ok, tilt_reason = anti_tilt.check(database.get_recent_closed_signals) if rt_as.get("anti_tilt", True) else (True, "OK")
                     if not tilt_ok:
@@ -632,11 +635,11 @@ def start_auto_scanner_loop():
                                     bot.send_message(chat_id=chat_id, text=f"🛑 <b>{html.escape(tilt_reason)}</b>\nАвтоскан призупинено. Ручний «📡 Сигнал зараз» працює.", parse_mode="HTML")
                                 except Exception:
                                     pass
-                        time.sleep(max(1.0, 63.0 - (time.time() % 60)))
+                        time.sleep(max(1.0, (60.0 + float(_get_runtime_settings().get("autoscan_offset_sec", 1))) - (time.time() % 60)))
                         continue
                     _warm_scan_caches()
                     for chat_id in list(AUTO_SCAN_CHATS):
-                        with ThreadPoolExecutor(max_workers=4) as executor:
+                        with ThreadPoolExecutor(max_workers=8) as executor:
                             for f in [executor.submit(analyze_single_pair, chat_id, p, t, auto_mode=True) for p, t in PAIRS_MAP.items()]:
                                 try:
                                     f.result(timeout=30)
@@ -644,7 +647,7 @@ def start_auto_scanner_loop():
                                     pass
             except Exception:
                 pass
-            time.sleep(max(1.0, 63.0 - (time.time() % 60)))
+            time.sleep(max(1.0, (60.0 + float(_get_runtime_settings().get("autoscan_offset_sec", 1))) - (time.time() % 60)))
     threading.Thread(target=loop, daemon=True).start()
 
 
@@ -1387,6 +1390,12 @@ def filters_keyboard(rt=None):
         [
             InlineKeyboardButton(("• 🌙 24/5 •" if sched == "24_5" else "🌙 24/5"), callback_data="set_as_sched|24_5"),
             InlineKeyboardButton(("• ☀️ Лондон+НЙ •" if sched == "active_sessions" else "☀️ Лондон+НЙ"), callback_data="set_as_sched|active_sessions"),
+        ],
+        [InlineKeyboardButton("⏱ Авто-скан старт після свічки:", callback_data="noop")],
+        [
+            InlineKeyboardButton(("• ⚡ :01с •" if int(rt.get("autoscan_offset_sec", 1)) == 1 else "⚡ :01с"), callback_data="set_as_off|1"),
+            InlineKeyboardButton(("• ⚖️ :03с •" if int(rt.get("autoscan_offset_sec", 1)) == 3 else "⚖️ :03с"), callback_data="set_as_off|3"),
+            InlineKeyboardButton(("• 🛡 :05с •" if int(rt.get("autoscan_offset_sec", 1)) == 5 else "🛡 :05с"), callback_data="set_as_off|5"),
         ],
         [
             InlineKeyboardButton(("• ❄️ Без паузи •" if cd_lim == 0 else "❄️ Без паузи"), callback_data="set_cd|0|30"),
@@ -2223,6 +2232,7 @@ def handle_callback(update, context):
         "set_bt_src", "set_bt_days", "set_conf", "set_cmod", "set_emod", "set_news", "set_tz", "set_minconf", "tog_sr_near",
         "tgl", "set_queue", "fbt_menu", "fbt_delay", "fbt_run", "lab_run_tg", "prune_now", "del_menu", "del_pruned_ask", "del_pruned_confirm",
         "del_one", "del_one_ok", "del_restore_ask", "del_restore_confirm", "review",
+        "set_preset", "set_as_sched", "set_as_off", "set_cd", "radar_ai", "tog_ai_mode",
     ):
         if not require_admin(update):
             return
@@ -2350,6 +2360,9 @@ def handle_callback(update, context):
         elif action == "set_as_sched" and len(parts) == 2 and parts[1] in ("24_5", "active_sessions"):
             database.set_bot_setting("autoscan_schedule", parts[1])
             _safe_edit(query, "🌐 <b>Сесії, Графік і Пауза</b> оновлено:", parse_mode="HTML", reply_markup=filters_keyboard())
+        elif action == "set_as_off" and len(parts) == 2 and parts[1] in ("1", "3", "5"):
+            database.set_bot_setting("autoscan_offset_sec", parts[1])
+            _safe_edit(query, f"⏱ <b>Старт авто-скану: :{int(parts[1]):02d}с</b> після закриття свічки", parse_mode="HTML", reply_markup=filters_keyboard())
         elif action == "set_cd" and len(parts) == 3:
             lim = max(0, min(5, int(parts[1])))
             mins = max(5, min(180, int(parts[2])))
