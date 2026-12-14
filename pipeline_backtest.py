@@ -49,7 +49,8 @@ AGG = {"open": "first", "high": "max", "low": "min", "close": "last", "volume": 
 SPLIT_FRAC = 0.60
 EMBARGO_MIN = 60
 SELECT_MIN_A = 20
-SELECT_EDGE_A = 0.03
+SELECT_EDGE_A = 0.06
+LIVE_MIN_B_WR = 0.55
 LIVE_MIN_B = 10
 HONEST_MIN_N = 100
 EPOCH = pd.Timestamp("1970-01-01")
@@ -492,7 +493,7 @@ def select_segments(trades: list[dict], payout: float) -> dict:
         if best_exp:
             best_expiry[f"{key[0]}|{key[1]}"] = best_exp
         picked = na >= SELECT_MIN_A and wa / na >= be + SELECT_EDGE_A
-        ok = picked and nb >= LIVE_MIN_B and wb / nb >= be
+        ok = picked and nb >= LIVE_MIN_B and wb / nb >= LIVE_MIN_B_WR
         if picked:
             chosen.append(key)
         if ok:
@@ -511,7 +512,7 @@ def select_segments(trades: list[dict], payout: float) -> dict:
     if honest[1] >= HONEST_MIN_N:
         wr = honest[0] / honest[1]
         # вище беззбитку і не схоже на випадковість (одностороння перевірка ~95% проти монетки)
-        passed = wr >= be and wilson_bounds(honest[0], honest[1], z=1.645)[0] > 0.5
+        passed = wr >= LIVE_MIN_B_WR and wilson_bounds(honest[0], honest[1], z=1.645)[0] > 0.5
     return {
         "rows": rows,
         "approved": [list(k) for k in final] if passed else [],
@@ -574,7 +575,7 @@ def format_report(manual: list[dict], auto: list[dict], sel: dict, info: dict) -
         lines.append(f"🏆 Краща в цілому: <b>{win_lbl}</b> · авто-вибір збережено для {len(sel.get('best_expiry', {}))} сегм.")
 
     lines.append("\n🔬 <b>Відбір пара + стратегія</b>")
-    lines.append(f"Відбір на перших 60% періоду (≥{SELECT_MIN_A} угод, WR ≥{(be + SELECT_EDGE_A) * 100:.1f}%), перевірка на останніх 40% (WR ≥50.0%).")
+    lines.append(f"Відбір на перших 60% періоду (≥{SELECT_MIN_A} угод, WR ≥{(be + SELECT_EDGE_A) * 100:.1f}%), перевірка на останніх 40% (WR ≥55.0%).")
     lines.append(f"Мали достатньо угод: {sel['tested']} · відібрано: {sel['chosen']}")
     lines.append(f"Усі сигнали на нових даних: {_wr_text(*sel['base_b'])}")
     lines.append(f"<b>Відібрані на нових даних (чесна оцінка): {_wr_text(*sel['honest'])}</b>")
