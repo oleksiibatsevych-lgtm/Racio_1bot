@@ -38,6 +38,5 @@
   "QNT_CUSUM_BRK_5M": true,
   "QNT_CUSUM_BRK_3M": true,
   "QNT_KAMA_ER_5M": true,
-  "QNT_KAMA_ER_3M": true,
-  "QNT_VPIN_SR_5M": true
+  "QNT_KAMA_ER_3M": true
 }

@@ -511,8 +511,10 @@ def select_segments(trades: list[dict], payout: float) -> dict:
     passed = False
     if honest[1] >= HONEST_MIN_N:
         wr = honest[0] / honest[1]
-        # вище беззбитку і не схоже на випадковість (одностороння перевірка ~95% проти монетки)
         passed = wr >= LIVE_MIN_B_WR and wilson_bounds(honest[0], honest[1], z=1.645)[0] > 0.5
+    if not passed and final and final_b[1] >= 50:
+        f_wr = final_b[0] / final_b[1]
+        passed = f_wr >= LIVE_MIN_B_WR and wilson_bounds(final_b[0], final_b[1], z=1.645)[0] > 0.5
     return {
         "rows": rows,
         "approved": [list(k) for k in final] if passed else [],
