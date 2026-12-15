@@ -28,6 +28,7 @@ import sr_levels
 from config import MAX_ACTIVE_PER_CURRENCY, MAX_FAVORABLE_SLIP_ATR, PAIRS_MAP, SR_BOOST_ATR, SR_VETO_ATR, YAHOO_PAIRS_MAP
 from market_data import download_dukascopy_chunked
 from quality_gate import AntiTiltGuard, SignalGate, wilson_bounds
+from strategies_cross_v10 import XPR_META, compute_cross_signals
 from strategy_engine import (
     STRATEGIES_META,
     build_candidate,
@@ -129,6 +130,7 @@ class PairData:
         self.sr_ends = {k: _sec(self.sr_frames[k].index) + m * 60 for k, m in (("5m", 5), ("15m", 15), ("60m", 60))}
         self.tf = {}
         self._sr_cache = {}
+        self.close5_series = None
         use_regime = bool(self.status.get("regime_filter", True))
 
         by_tf = {}
@@ -165,6 +167,8 @@ class PairData:
                 arr = np.asarray(ind[name], dtype=float)
                 return np.where(np.isnan(arr), default, arr)
 
+            if tf_name == "5m":
+                self.close5_series = df["close"].copy()
             self.tf[tf_name] = {
                 "minutes": tf_min,
                 "keys": keys,
@@ -190,6 +194,23 @@ class PairData:
             self.rev_ends = _sec(self.rev_ind.index) + 300
 
     # ---------------------------------------------------- кандидати
+    def inject_cross_signals(self, x_sigs: dict[str, np.ndarray]):
+        self.close5_series = None
+        d5 = self.tf.get("5m")
+        if not d5 or not x_sigs:
+            return
+        keys = d5["keys"]
+        sigs = d5["signals"]
+        changed = False
+        for row, key in enumerate(keys):
+            if key in x_sigs and len(x_sigs[key]) == len(d5["close"]):
+                arr = np.asarray(x_sigs[key], dtype=np.int8).copy()
+                arr[:200] = 0
+                sigs[row] = arr
+                changed = True
+        if changed:
+            d5["any"] = sigs.any(axis=0)
+
     def fresh_times(self) -> np.ndarray:
         """Моменти (секунди), коли щойно закрита свічка дала хоча б один сигнал."""
         parts = [d["ends"][d["any"]] for d in self.tf.values()]
@@ -637,6 +658,15 @@ def run(job: dict, loader=load_1m, progress=lambda _msg: None) -> dict:
     if not datasets:
         return {"ok": False, "error": "Не вдалося отримати 1-хвилинну історію. Перевірте, що встановлено dukascopy-python і є доступ до мережі."}
 
+    if any(status.get(k, False) for k in XPR_META):
+        progress("крос-парні сигнали (21 пара)")
+        c5_map = {ds.pair: ds.close5_series for ds in datasets if ds.close5_series is not None}
+        if len(c5_map) >= 6:
+            x_all = compute_cross_signals(c5_map)
+            for ds in datasets:
+                ds.inject_cross_signals(x_all.get(ds.pair, {}))
+    for ds in datasets:
+        ds.close5_series = None
     manual, auto = simulate(datasets, cfg, progress)
     sel = select_segments(manual, cfg["payout"])
     info = {

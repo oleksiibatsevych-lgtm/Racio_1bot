@@ -19,6 +19,8 @@ from strategies_quant_v4 import V4_CATEGORIES, V4_META, eval_v4_strategy
 from strategies_external_v6 import V6_CATEGORIES, V6_META, eval_v6_external_strategy
 from strategies_yt8_v7 import V7_CATEGORIES, V7_META, eval_v7_yt8_strategy
 from strategies_v8_channels import V8_CATEGORIES, V8_META, eval_v8_channel_strategy
+from strategies_quant_v10 import V10_CATEGORIES, V10_META, eval_v10_strategy
+from strategies_cross_v10 import XPR_CATEGORIES, XPR_META, compute_cross_signals
 from trading_sessions import LONDON, NEW_YORK, is_killzone, session_allowed, session_name
 
 logger = logging.getLogger(__name__)
@@ -34,7 +36,7 @@ BASE_STRATEGY_CATEGORIES = {
     "SMC": "🏦 ICT / Smart Money",
     "PA": "🕯 Price Action (Свічки)",
 }
-_ALL_STRATEGY_CATEGORIES = {**BASE_STRATEGY_CATEGORIES, **EXTENDED_CATEGORIES, **EXTENDED_CATEGORIES_V2, **V3_CATEGORIES, **V4_CATEGORIES, **V6_CATEGORIES, **V7_CATEGORIES, **V8_CATEGORIES}
+_ALL_STRATEGY_CATEGORIES = {**BASE_STRATEGY_CATEGORIES, **EXTENDED_CATEGORIES, **EXTENDED_CATEGORIES_V2, **V3_CATEGORIES, **V4_CATEGORIES, **V6_CATEGORIES, **V7_CATEGORIES, **V8_CATEGORIES, **V10_CATEGORIES, **XPR_CATEGORIES}
 STRATEGY_CATEGORIES = dict(_ALL_STRATEGY_CATEGORIES)
 
 GLOBAL_FILTERS = {
@@ -139,9 +141,9 @@ BASE_STRATEGIES_META = {
 
 WINNING_39_STRATEGIES = {'PAT_SR_RET_3M', 'V2_SRSI_1M', 'SM_OB_RET_5M', 'INN_HURST_5M', 'CLASSIC_FLAT_1M', 'PAT_MW_SWP_5M', 'PAT_FLAG_PB_5M', 'MR_VWAP_Z_5M', 'PAT_PAR_CH_5M', 'INN_HURST_3M', 'PAT_SR_RET_5M', 'PAT_TRI_BRK_3M', 'INN_VWAP_DEV_1M', 'DV_OBV_5M', 'V2_RDIV10_3M', 'V2_PIN_BB_1M', 'INN_VWAP_DEV_3M', 'V2_CCI150_5M', 'REV_BB3', 'PA_OOPS_5M', 'INN_KALMAN_3M', 'INN_EHLERS_5M', 'PAT_PAR_CH_3M', 'PAT_MW_SWP_3M', 'INN_KALMAN_5M', 'INN_EHLERS_3M', 'V2_IB_BRK_3M', 'V2_CCI150_1M', 'V2_CCI150_3M', 'REV_RSI14', 'PAT_FLAG_PB_3M', 'V2_ENG3_3M', 'REV_RSI7', 'INN_SR_CONF_1M', 'FVG_IMP_5M', 'INN_SR_CONF_5M', 'PAT_TRI_BRK_5M', 'V2_RIBBON_3M', 'V2_NR5_3M'}
 PRUNED_V4_WEAK = ['INN_EHLERS_3M', 'INN_HURST_3M', 'INN_VWAP_DEV_1M', 'INN_VWAP_DEV_3M', 'PAT_FLAG_PB_5M', 'PAT_MW_SWP_3M', 'PAT_TRI_BRK_5M', 'QNT_ENTROPY_REV_5M', 'QNT_VPIN_SR_1M', 'QNT_VPIN_SR_5M', 'V2_CCI150_3M', 'V2_PIN_BB_1M', 'V2_RIBBON_3M']
-ACTIVE_STRATEGIES = (WINNING_39_STRATEGIES | set(V4_META.keys()) | set(V6_META.keys()) | set(V7_META.keys()) | set(V8_META.keys())) - set(PRUNED_V4_WEAK)
+ACTIVE_STRATEGIES = (WINNING_39_STRATEGIES | set(V4_META.keys()) | set(V6_META.keys()) | set(V7_META.keys()) | set(V8_META.keys()) | set(V10_META.keys()) | set(XPR_META.keys())) - set(PRUNED_V4_WEAK)
 FULL_STRATEGIES_META = {
-    k: v for k, v in {**BASE_STRATEGIES_META, **EXTENDED_META, **EXTENDED_META_V2, **V3_META, **V4_META, **V6_META, **V7_META, **V8_META}.items()
+    k: v for k, v in {**BASE_STRATEGIES_META, **EXTENDED_META, **EXTENDED_META_V2, **V3_META, **V4_META, **V6_META, **V7_META, **V8_META, **V10_META, **XPR_META}.items()
     if k in ACTIVE_STRATEGIES
 }
 _USED_CATEGORIES = {m["category"] for m in FULL_STRATEGIES_META.values()}
@@ -968,7 +970,33 @@ def _lw_first_2h_mask(index: pd.DatetimeIndex) -> np.ndarray:
     return np.asarray(lon_ok | ny_ok, dtype=bool)
 
 
-def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | None = None, htf_ctx: dict | None = None, regime_filter: bool = True) -> np.ndarray:
+_CROSS_CLOSES_5M: dict[str, pd.Series] = {}
+_CROSS_SIG_CACHE: dict[str, dict[str, np.ndarray]] = {}
+_CROSS_CACHE_TS: float = 0.0
+_CROSS_LOCK = threading.RLock()
+
+
+def update_cross_5m_cache(pair_name: str, close_series: pd.Series) -> None:
+    if close_series is None or close_series.empty:
+        return
+    with _CROSS_LOCK:
+        _CROSS_CLOSES_5M[pair_name] = close_series.tail(360).copy()
+
+
+def get_cross_signals_for_pair(pair_name: str) -> dict[str, np.ndarray] | None:
+    import time as _t
+    global _CROSS_SIG_CACHE, _CROSS_CACHE_TS
+    with _CROSS_LOCK:
+        if len(_CROSS_CLOSES_5M) < 6:
+            return None
+        now_t = _t.time()
+        if (now_t - _CROSS_CACHE_TS) > 25.0 or pair_name not in _CROSS_SIG_CACHE:
+            _CROSS_SIG_CACHE = compute_cross_signals(dict(_CROSS_CLOSES_5M))
+            _CROSS_CACHE_TS = now_t
+        return _CROSS_SIG_CACHE.get(pair_name)
+
+
+def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | None = None, htf_ctx: dict | None = None, regime_filter: bool = True, cross_signals: dict | None = None) -> np.ndarray:
     if strategy_key in rev.PRESETS:
         if len(df) < 201:
             return np.zeros(len(df), dtype=np.int8)
@@ -1064,6 +1092,13 @@ def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | No
         raw = eval_v7_yt8_strategy(df, strategy_key, ind, htf_trend)
     elif strategy_key in V8_META:
         raw = eval_v8_channel_strategy(df, strategy_key, ind, htf_trend)
+    elif strategy_key in V10_META:
+        raw = eval_v10_strategy(df, strategy_key, ind, htf_trend)
+    elif strategy_key in XPR_META:
+        if cross_signals and strategy_key in cross_signals and len(cross_signals[strategy_key]) == n:
+            raw = np.asarray(cross_signals[strategy_key], dtype=np.int8)
+        else:
+            raw = np.zeros(n, dtype=np.int8)
     elif strategy_key in ("CRSI_5M", "CRSI_1M"):
         raw = _sig_array((ind["crsi"] < 10.0) & (c > o), (ind["crsi"] > 90.0) & (c < o))
     elif strategy_key in ("VALUE_CH_5M", "VALUE_CH_1M"):
@@ -1281,6 +1316,8 @@ def generate_all_candidates(pair_name: str, frames: dict[str, pd.DataFrame], now
             closed = raw_df.loc[raw_df.index + pd.Timedelta(minutes=tf_min) <= now_ts]
             if not closed.empty:
                 closed_by_tf[tf_name] = closed
+                if tf_name == "5m":
+                    update_cross_5m_cache(pair_name, closed["close"])
 
     for strategy_key, meta in list(STRATEGIES_META.items()):
         if strategy_key in rev.PRESETS or not status.get(strategy_key, False):
@@ -1311,7 +1348,8 @@ def generate_all_candidates(pair_name: str, frames: dict[str, pd.DataFrame], now
                 htf_cache[htf_key] = htf_alignment(closed, closed_by_tf.get(f"{htf_min}m"), tf_min, htf_min)
             htf_ctx = htf_cache[htf_key]
 
-        sig_series = evaluate_strategy_series(closed, strategy_key, ind=ind, htf_ctx=htf_ctx, regime_filter=use_regime)
+        xsig = get_cross_signals_for_pair(pair_name) if strategy_key in XPR_META else None
+        sig_series = evaluate_strategy_series(closed, strategy_key, ind=ind, htf_ctx=htf_ctx, regime_filter=use_regime, cross_signals=xsig)
         sig_val = int(sig_series[-1]) if len(sig_series) else 0
         if sig_val == 0:
             continue
