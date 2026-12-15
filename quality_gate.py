@@ -56,7 +56,7 @@ class SignalGate:
     def _ccy_exposure(self, now_ts: float):
         exp = {}
         window = now_ts - self.exposure_window_min * 60
-        for ts, pair, direction, end_ts in self._recent:
+        for ts, pair, direction, end_ts, *_ in self._recent:
             if ts < window and end_ts < now_ts:
                 continue
             base, quote = split_pair(pair)
@@ -86,7 +86,7 @@ class SignalGate:
                 if now_ts - last[0] < cd:
                     return False, f"Cooldown {pair} {tf}"
 
-            for ts, p, d, _end in self._recent:
+            for ts, p, d, _end, *_ in self._recent:
                 if p == pair and d != direction and now_ts - ts < self.conflict_window_min * 60:
                     return False, f"Конфлікт напрямків по {pair}"
 
@@ -99,12 +99,57 @@ class SignalGate:
                     return False, f"Ліміт експозиції: {ccy} ({side}) вже {exposure[(ccy, s)]} ставок"
         return True, "OK"
 
+    def _check_unlocked(self, cand: dict, now_ts: float) -> tuple:
+        pair, tf, direction = cand["pair"], cand["tf"], cand["signal"]
+        self._cleanup(now_ts)
+        if cand["bar_id"] in self._seen_bars:
+            return False, "Ця свічка вже дала сигнал"
+        last = self._last_by_pair_tf.get((pair, tf))
+        if last:
+            cd = max(self.min_cooldown_min, cand["tf_minutes"] * self.cooldown_factor) * 60
+            if now_ts - last[0] < cd:
+                return False, f"Cooldown {pair} {tf}"
+        for ts, p, d, _end, *_ in self._recent:
+            if p == pair and d != direction and now_ts - ts < self.conflict_window_min * 60:
+                return False, f"Конфлікт напрямків по {pair}"
+        base, quote = split_pair(pair)
+        sign = 1 if direction == "CALL" else -1
+        exposure = self._ccy_exposure(now_ts)
+        for ccy, s in ((base, sign), (quote, -sign)):
+            if exposure.get((ccy, s), 0) >= self.max_ccy_exposure:
+                side = "довга" if s == 1 else "коротка"
+                return False, f"Ліміт експозиції: {ccy} ({side}) вже {exposure[(ccy, s)]} ставок"
+        return True, "OK"
+
+    def try_reserve(self, cand: dict, expiration_mins: int = 10, now_ts: float = None) -> tuple:
+        now_ts = now_ts or time.time()
+        with self._lock:
+            ok, reason = self._check_unlocked(cand, now_ts)
+            if not ok:
+                return False, reason
+            self._seen_bars[cand["bar_id"]] = now_ts
+            self._last_by_pair_tf[(cand["pair"], cand["tf"])] = (now_ts, cand["signal"])
+            self._recent = [r for r in self._recent if not (len(r) > 4 and r[4] == cand["bar_id"])]
+            self._recent.append((now_ts, cand["pair"], cand["signal"], now_ts + expiration_mins * 60, cand["bar_id"]))
+            return True, "OK"
+
+    def release(self, cand: dict):
+        bar_id = cand.get("bar_id")
+        pair, tf = cand.get("pair"), cand.get("tf")
+        with self._lock:
+            if bar_id:
+                self._seen_bars.pop(bar_id, None)
+                self._recent = [r for r in self._recent if not (len(r) > 4 and r[4] == bar_id)]
+            if pair and tf:
+                self._last_by_pair_tf.pop((pair, tf), None)
+
     def register(self, cand: dict, expiration_mins: int, now_ts: float = None):
         now_ts = now_ts or time.time()
         with self._lock:
             self._seen_bars[cand["bar_id"]] = now_ts
             self._last_by_pair_tf[(cand["pair"], cand["tf"])] = (now_ts, cand["signal"])
-            self._recent.append((now_ts, cand["pair"], cand["signal"], now_ts + expiration_mins * 60))
+            self._recent = [r for r in self._recent if not (len(r) > 4 and r[4] == cand["bar_id"])]
+            self._recent.append((now_ts, cand["pair"], cand["signal"], now_ts + expiration_mins * 60, cand["bar_id"]))
 
 
 class SegmentFilter:

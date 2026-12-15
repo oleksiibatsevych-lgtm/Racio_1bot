@@ -38,5 +38,17 @@
   "QNT_CUSUM_BRK_5M": true,
   "QNT_CUSUM_BRK_3M": true,
   "QNT_KAMA_ER_5M": true,
-  "QNT_KAMA_ER_3M": true
+  "QNT_KAMA_ER_3M": true,
+  "EXT_TN_SMC_5M": true,
+  "EXT_TN_SMC_3M": true,
+  "EXT_ST_SAR_5M": true,
+  "EXT_ST_SAR_3M": true,
+  "YT8_LVL_BB_5M": true,
+  "YT8_LVL_BB_1M": true,
+  "YT8_SWEEP_RSI_5M": true,
+  "YT8_SWEEP_RSI_1M": true,
+  "YT8_SQUEEZE_BRK_5M": true,
+  "YT8_SQUEEZE_BRK_3M": true,
+  "CH4_BB_STOCH_1M": true,
+  "CH4_EMA_CTX_1M": true
 }

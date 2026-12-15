@@ -16,6 +16,9 @@ from strategies_100 import EXTENDED_CATEGORIES, EXTENDED_META, eval_extended_str
 from strategies_100_v2 import EXTENDED_CATEGORIES_V2, EXTENDED_META_V2, eval_extended_v2_strategy
 from strategies_patterns_v3 import V3_CATEGORIES, V3_META, eval_v3_strategy
 from strategies_quant_v4 import V4_CATEGORIES, V4_META, eval_v4_strategy
+from strategies_external_v6 import V6_CATEGORIES, V6_META, eval_v6_external_strategy
+from strategies_yt8_v7 import V7_CATEGORIES, V7_META, eval_v7_yt8_strategy
+from strategies_v8_channels import V8_CATEGORIES, V8_META, eval_v8_channel_strategy
 from trading_sessions import LONDON, NEW_YORK, is_killzone, session_allowed, session_name
 
 logger = logging.getLogger(__name__)
@@ -31,7 +34,7 @@ BASE_STRATEGY_CATEGORIES = {
     "SMC": "🏦 ICT / Smart Money",
     "PA": "🕯 Price Action (Свічки)",
 }
-_ALL_STRATEGY_CATEGORIES = {**BASE_STRATEGY_CATEGORIES, **EXTENDED_CATEGORIES, **EXTENDED_CATEGORIES_V2, **V3_CATEGORIES, **V4_CATEGORIES}
+_ALL_STRATEGY_CATEGORIES = {**BASE_STRATEGY_CATEGORIES, **EXTENDED_CATEGORIES, **EXTENDED_CATEGORIES_V2, **V3_CATEGORIES, **V4_CATEGORIES, **V6_CATEGORIES, **V7_CATEGORIES, **V8_CATEGORIES}
 STRATEGY_CATEGORIES = dict(_ALL_STRATEGY_CATEGORIES)
 
 GLOBAL_FILTERS = {
@@ -136,9 +139,9 @@ BASE_STRATEGIES_META = {
 
 WINNING_39_STRATEGIES = {'PAT_SR_RET_3M', 'V2_SRSI_1M', 'SM_OB_RET_5M', 'INN_HURST_5M', 'CLASSIC_FLAT_1M', 'PAT_MW_SWP_5M', 'PAT_FLAG_PB_5M', 'MR_VWAP_Z_5M', 'PAT_PAR_CH_5M', 'INN_HURST_3M', 'PAT_SR_RET_5M', 'PAT_TRI_BRK_3M', 'INN_VWAP_DEV_1M', 'DV_OBV_5M', 'V2_RDIV10_3M', 'V2_PIN_BB_1M', 'INN_VWAP_DEV_3M', 'V2_CCI150_5M', 'REV_BB3', 'PA_OOPS_5M', 'INN_KALMAN_3M', 'INN_EHLERS_5M', 'PAT_PAR_CH_3M', 'PAT_MW_SWP_3M', 'INN_KALMAN_5M', 'INN_EHLERS_3M', 'V2_IB_BRK_3M', 'V2_CCI150_1M', 'V2_CCI150_3M', 'REV_RSI14', 'PAT_FLAG_PB_3M', 'V2_ENG3_3M', 'REV_RSI7', 'INN_SR_CONF_1M', 'FVG_IMP_5M', 'INN_SR_CONF_5M', 'PAT_TRI_BRK_5M', 'V2_RIBBON_3M', 'V2_NR5_3M'}
 PRUNED_V4_WEAK = ['INN_EHLERS_3M', 'INN_HURST_3M', 'INN_VWAP_DEV_1M', 'INN_VWAP_DEV_3M', 'PAT_FLAG_PB_5M', 'PAT_MW_SWP_3M', 'PAT_TRI_BRK_5M', 'QNT_ENTROPY_REV_5M', 'QNT_VPIN_SR_1M', 'QNT_VPIN_SR_5M', 'V2_CCI150_3M', 'V2_PIN_BB_1M', 'V2_RIBBON_3M']
-ACTIVE_STRATEGIES = (WINNING_39_STRATEGIES | set(V4_META.keys())) - set(PRUNED_V4_WEAK)
+ACTIVE_STRATEGIES = (WINNING_39_STRATEGIES | set(V4_META.keys()) | set(V6_META.keys()) | set(V7_META.keys()) | set(V8_META.keys())) - set(PRUNED_V4_WEAK)
 FULL_STRATEGIES_META = {
-    k: v for k, v in {**BASE_STRATEGIES_META, **EXTENDED_META, **EXTENDED_META_V2, **V3_META, **V4_META}.items()
+    k: v for k, v in {**BASE_STRATEGIES_META, **EXTENDED_META, **EXTENDED_META_V2, **V3_META, **V4_META, **V6_META, **V7_META, **V8_META}.items()
     if k in ACTIVE_STRATEGIES
 }
 _USED_CATEGORIES = {m["category"] for m in FULL_STRATEGIES_META.values()}
@@ -1055,6 +1058,12 @@ def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | No
         raw = eval_v3_strategy(df, strategy_key, ind, htf_trend)
     elif strategy_key in V4_META:
         raw = eval_v4_strategy(df, strategy_key, ind, htf_trend)
+    elif strategy_key in V6_META:
+        raw = eval_v6_external_strategy(df, strategy_key, ind, htf_trend)
+    elif strategy_key in V7_META:
+        raw = eval_v7_yt8_strategy(df, strategy_key, ind, htf_trend)
+    elif strategy_key in V8_META:
+        raw = eval_v8_channel_strategy(df, strategy_key, ind, htf_trend)
     elif strategy_key in ("CRSI_5M", "CRSI_1M"):
         raw = _sig_array((ind["crsi"] < 10.0) & (c > o), (ind["crsi"] > 90.0) & (c < o))
     elif strategy_key in ("VALUE_CH_5M", "VALUE_CH_1M"):

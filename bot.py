@@ -214,9 +214,9 @@ def _record_pair_outcome(pair_name: str, result: str, chat_id=None):
 
 
 SETTINGS_PRESETS = {
-    "conservative": {"label": "🛡 Консерв.", "min_confidence": 68, "sr_require_near": True, "conflict_mode": "MAJ", "confluence_threshold": 2.5},
-    "balanced": {"label": "⚖️ Збаланс.", "min_confidence": 62, "sr_require_near": False, "conflict_mode": "MAJ", "confluence_threshold": 2.0},
-    "active": {"label": "⚡ Активний", "min_confidence": 56, "sr_require_near": False, "conflict_mode": "MAJ", "confluence_threshold": 1.5},
+    "conservative": {"label": "🛡 Консерв.", "min_confidence": 68, "sr_require_near": True, "conflict_mode": "CONC", "confluence_threshold": 2.5},
+    "balanced": {"label": "⚖️ Збаланс.", "min_confidence": 62, "sr_require_near": False, "conflict_mode": "CONC", "confluence_threshold": 2.0},
+    "active": {"label": "⚡ Активний", "min_confidence": 56, "sr_require_near": False, "conflict_mode": "CONC", "confluence_threshold": 1.5},
 }
 
 
@@ -885,7 +885,9 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
         return False, "Пауза через новини"
     if _get_runtime_settings().get("approved_only"):
         app_items = _approved_info()["items"]
-        if app_items and (pair_name, cand["strategy"]) not in app_items:
+        if not app_items:
+            return False, "Список перевірених порожній — запустіть Повний бектест або вимкніть «Лише перевірені»"
+        if (pair_name, cand["strategy"]) not in app_items:
             return False, "Пара+стратегія не пройшла перевірку бектестом"
     cd_on, cd_mins = _is_pair_cooled_down(pair_name)
     if cd_on:
@@ -906,84 +908,90 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
         ok, reason = segment_filter.check(ticker_finnhub, tf_label, cand["strategy"], get_utc_now().hour)
         if not ok:
             return False, reason
-        ok, reason = signal_gate.check(cand)
+        ok, reason = signal_gate.try_reserve(cand, get_strategy_expiration(cand))
         if not ok:
             return False, reason
-        fh_live = get_live_price(ticker_finnhub)
-        bq_live = (fetch_biquote_quote(pair_name, allow_stale=False) if (not fh_live and BIQUOTE_ENABLED) else None)
-        live = fh_live or bq_live
-        cand["feed_tag"] = "Finnhub WS" if fh_live else ("Biquote" if bq_live else "Yahoo")
-        if live:
-            adverse = cand["current_price"] - live if cand["signal"] == "CALL" else live - cand["current_price"]
-            if adverse > 0.5 * cand["atr"]:
-                return False, "Ціна пішла проти сигналу > 0.5 ATR"
-            favorable = live - cand["current_price"] if cand["signal"] == "CALL" else cand["current_price"] - live
-            if favorable > MAX_FAVORABLE_SLIP_ATR * cand["atr"]:
-                return False, f"Ціна вже відскочила в бік сигналу (>{MAX_FAVORABLE_SLIP_ATR:.2f} ATR)"
-        now = get_utc_now()
-        max_age = 35 if tf_minutes <= 1 else (45 if tf_minutes <= 3 else 60)
-        if not 0 <= (now - cand["bar_end"]).total_seconds() <= max_age:
-            return False, "Сигнал застарів"
+        committed = False
+        try:
+            fh_live = get_live_price(ticker_finnhub)
+            bq_live = (fetch_biquote_quote(pair_name, allow_stale=False) if (not fh_live and BIQUOTE_ENABLED) else None)
+            live = fh_live or bq_live
+            cand["feed_tag"] = "Finnhub WS" if fh_live else ("Biquote" if bq_live else "Yahoo")
+            if live:
+                adverse = cand["current_price"] - live if cand["signal"] == "CALL" else live - cand["current_price"]
+                if adverse > 0.5 * cand["atr"]:
+                    return False, "Ціна пішла проти сигналу > 0.5 ATR"
+                favorable = live - cand["current_price"] if cand["signal"] == "CALL" else cand["current_price"] - live
+                if favorable > MAX_FAVORABLE_SLIP_ATR * cand["atr"]:
+                    return False, f"Ціна вже відскочила в бік сигналу (>{MAX_FAVORABLE_SLIP_ATR:.2f} ATR)"
+            now = get_utc_now()
+            max_age = 35 if tf_minutes <= 1 else (45 if tf_minutes <= 3 else 60)
+            if not 0 <= (now - cand["bar_end"]).total_seconds() <= max_age:
+                return False, "Сигнал застарів"
 
-        rt = _get_runtime_settings()
-        if rt["conflict_mode"] == "CONC" and cand.get("opposing_strategies"):
-            if float(cand.get("confluence_score") or 0.0) < rt["confluence_threshold"] + 0.5:
-                return False, "Конфлікт: є зустрічні стратегії без достатнього запасу"
+            rt = _get_runtime_settings()
+            if rt["conflict_mode"] == "CONC" and cand.get("opposing_strategies"):
+                if float(cand.get("confluence_score") or 0.0) < rt["confluence_threshold"] + 0.5:
+                    return False, "Конфлікт: є зустрічні стратегії без достатнього запасу"
 
-        if rt["sr_filter"] and frames is not None and frames.get("5m") is not None:
-            try:
-                sr_plan = sr_levels.analyze_pair_sr(pair_name, frames.get("5m"), frames.get("15m"), frames.get("60m"), live_price=live)
-                sr_ok, sr_note = sr_levels.check_sr_live_filter(
-                    sr_plan, cand, live_price=live, veto_atr=SR_VETO_ATR, boost_atr=SR_BOOST_ATR, require_near=rt["sr_require_near"]
-                )
-            except Exception as e:
-                logger.warning(f"S/R live-фільтр пропущено: {e}")
-                sr_ok, sr_note = True, ""
-            if not sr_ok:
-                return False, sr_note
-            if sr_note:
-                cand["sr_note"] = sr_note
+            if rt["sr_filter"] and frames is not None and frames.get("5m") is not None:
+                try:
+                    sr_plan = sr_levels.analyze_pair_sr(pair_name, frames.get("5m"), frames.get("15m"), frames.get("60m"), live_price=live)
+                    sr_ok, sr_note = sr_levels.check_sr_live_filter(
+                        sr_plan, cand, live_price=live, veto_atr=SR_VETO_ATR, boost_atr=SR_BOOST_ATR, require_near=rt["sr_require_near"]
+                    )
+                except Exception as e:
+                    logger.warning(f"S/R live-фільтр пропущено: {e}")
+                    sr_ok, sr_note = True, ""
+                if not sr_ok:
+                    return False, sr_note
+                if sr_note:
+                    cand["sr_note"] = sr_note
 
-        min_conf = int(rt.get("min_confidence") or 0)
-        if min_conf > 0:
-            conf_pct, conf_label, _ = compute_signal_confidence(cand, payout=rt["payout"])
-            if auto_mode and conf_pct < min_conf:
-                return False, f"Низька впевненість ({conf_pct}% < {min_conf}%)"
+            min_conf = int(rt.get("min_confidence") or 0)
+            if min_conf > 0:
+                conf_pct, conf_label, _ = compute_signal_confidence(cand, payout=rt["payout"])
+                if auto_mode and conf_pct < min_conf:
+                    return False, f"Низька впевненість ({conf_pct}% < {min_conf}%)"
 
-        meta_filter.enabled = rt["meta_ml"]
-        if rt["meta_ml"]:
-            ml_ok, ml_prob, ml_reason = meta_filter.evaluate(cand, now.hour, 0.50)
-            if not ml_ok:
-                return False, ml_reason
-            if ml_prob is not None:
-                cand["ml_prob"] = round(ml_prob, 3)
+            meta_filter.enabled = rt["meta_ml"]
+            if rt["meta_ml"]:
+                ml_ok, ml_prob, ml_reason = meta_filter.evaluate(cand, now.hour, 0.50)
+                if not ml_ok:
+                    return False, ml_reason
+                if ml_prob is not None:
+                    cand["ml_prob"] = round(ml_prob, 3)
 
-        best_exp_mode = _approved_info().get("best_expiry", {}).get(f"{pair_name}|{cand['strategy']}")
-        if best_exp_mode == "FIX":
-            cand["suggested_exp"] = int(STRATEGIES_META.get(cand["strategy"], {}).get("exp") or get_strategy_expiration(cand))
-            cand["exp_mode"] = "FIX"
-        elif best_exp_mode == "DYN":
-            cand["suggested_exp"] = int(calculate_dynamic_expiration([cand], "DYN"))
-            cand["exp_mode"] = "DYN"
-        entry = float(live or cand["current_price"])
-        expiration = get_strategy_expiration(cand)
-        text = signal_card(pair_name, cand, entry, now, tz_name=rt["timezone"])
-        message = bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=signal_action_keyboard(cand["strategy"]))
-        sig_id = database.save_signal(
-            chat_id=chat_id, message_id=message.message_id, ticker=ticker_finnhub, signal_type=cand["signal"],
-            entry_price=entry, primary_tf=tf_label, score=cand.get("confirmations", 0), expiration_mins=expiration,
-            message_text=text, timestamp_str=now.strftime("%Y-%m-%d %H:%M:%S"), expires_at=now + timedelta(minutes=expiration),
-            rsi=cand.get("rsi"), adx=cand.get("adx"), volatility_ratio=cand.get("vol_ratio"), divergence=cand.get("regime"),
-            hour=now.hour, strategy=cand["strategy"],
-        )
-        if not sig_id:
-            bot.send_message(chat_id=chat_id, text="⚠️ Сигнал не збережено в БД.")
-            return False, "Помилка збереження сигналу"
-        _LAST_SENT[(chat_id, pair_name)] = time.time()
-        signal_gate.register(cand, expiration)
-        reversion_guard.register(pair_name, cand["strategy"], expiration)
-        schedule_signal_timer(sig_id, now, expiration)
-        return True, "OK"
+            best_exp_mode = _approved_info().get("best_expiry", {}).get(f"{pair_name}|{cand['strategy']}")
+            if best_exp_mode == "FIX":
+                cand["suggested_exp"] = int(STRATEGIES_META.get(cand["strategy"], {}).get("exp") or get_strategy_expiration(cand))
+                cand["exp_mode"] = "FIX"
+            elif best_exp_mode == "DYN":
+                cand["suggested_exp"] = int(calculate_dynamic_expiration([cand], "DYN"))
+                cand["exp_mode"] = "DYN"
+            entry = float(live or cand["current_price"])
+            expiration = get_strategy_expiration(cand)
+            text = signal_card(pair_name, cand, entry, now, tz_name=rt["timezone"])
+            message = bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=signal_action_keyboard(cand["strategy"]))
+            sig_id = database.save_signal(
+                chat_id=chat_id, message_id=message.message_id, ticker=ticker_finnhub, signal_type=cand["signal"],
+                entry_price=entry, primary_tf=tf_label, score=cand.get("confirmations", 0), expiration_mins=expiration,
+                message_text=text, timestamp_str=now.strftime("%Y-%m-%d %H:%M:%S"), expires_at=now + timedelta(minutes=expiration),
+                rsi=cand.get("rsi"), adx=cand.get("adx"), volatility_ratio=cand.get("vol_ratio"), divergence=cand.get("regime"),
+                hour=now.hour, strategy=cand["strategy"],
+            )
+            if not sig_id:
+                bot.send_message(chat_id=chat_id, text="⚠️ Сигнал не збережено в БД.")
+                return False, "Помилка збереження сигналу"
+            _LAST_SENT[(chat_id, pair_name)] = time.time()
+            signal_gate.register(cand, expiration)
+            reversion_guard.register(pair_name, cand["strategy"], expiration)
+            schedule_signal_timer(sig_id, now, expiration)
+            committed = True
+            return True, "OK"
+        finally:
+            if not committed:
+                signal_gate.release(cand)
 
 
 def _filter_unmuted(candidates):
