@@ -493,7 +493,8 @@ def select_segments(trades: list[dict], payout: float) -> dict:
         if best_exp:
             best_expiry[f"{key[0]}|{key[1]}"] = best_exp
         picked = na >= SELECT_MIN_A and wa / na >= be + SELECT_EDGE_A
-        ok = picked and nb >= LIVE_MIN_B and wb / nb >= LIVE_MIN_B_WR
+        consistent_60 = na >= 12 and nb >= 10 and (wa / na) >= 0.55 and (wb / nb) >= 0.60
+        ok = (picked and nb >= LIVE_MIN_B and wb / nb >= LIVE_MIN_B_WR) or consistent_60
         if picked:
             chosen.append(key)
         if ok:
