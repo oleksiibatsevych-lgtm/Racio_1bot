@@ -24,19 +24,10 @@ from telegram.ext import CallbackQueryHandler, CommandHandler, DispatcherHandler
 load_dotenv()
 import database
 import db_reset
-import lab
 import manual_queue
 import sr_levels
 import tick_candles
 from ai_advisor import ai_advisor_instance
-from backtest import (
-    build_backtest_csv,
-    prune_strategies_below_threshold,
-    run_backtest,
-    run_backtest_all_detailed,
-    run_full_backtest_all_with_stats,
-    run_full_backtest_with_stats,
-)
 from calendar_filter import get_upcoming_news, is_high_impact_news_time
 from config import (
     ALLOW_OPEN_ADMIN,
@@ -141,6 +132,19 @@ TOGGLES = {
 
 BT_DELAYS = ("5", "15", "30", "45", "60")  # секунд від закриття свічки до відкриття угоди вручну
 FULL_BACKTEST_TIMEOUT_SEC = 12 * 3600
+
+
+def _pair_strategies_header(pair: str) -> str:
+    info = _approved_info()
+    rt = _get_runtime_settings()
+    app = sorted(k for p, k in info["items"] if p == pair)
+    mode = "УВІМК" if rt.get("approved_only") else "ВИМК"
+    if app:
+        names = ", ".join(app[:6]) + (f" (+{len(app) - 6})" if len(app) > 6 else "")
+        note = f"\n✅ Перевірено бектестом ({len(app)}): <code>{html.escape(names)}</code>"
+    else:
+        note = "\n⚠️ Перевірених бектестом зв'язок для цієї пари немає."
+    return f"🎯 Стратегії для <b>{html.escape(pair)}</b>{note}\n<i>Режим «Лише перевірені»: {mode}</i>"
 
 
 def _approved_info() -> dict:
@@ -689,78 +693,6 @@ def _apply_live_auto_disable(sig):
         pass
 
 
-def _run_lab_in_thread(chat_id: int):
-    global _LAB_RUNNING
-    with _LAB_LOCK:
-        if _LAB_RUNNING:
-            bot.send_message(chat_id=chat_id, text="⏳ Лабораторія вже виконується у фоні.")
-            return
-        _LAB_RUNNING = True
-
-    def worker():
-        global _LAB_RUNNING
-        try:
-            rt = _get_runtime_settings()
-            src, days, payout = rt["bt_source"], rt["bt_days"], rt["payout"]
-            prune_th, min_tr = rt["prune_threshold"], rt["prune_min_trades"]
-            data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lab_data")
-            lab.download_and_merge(lab.PAIRS, data_dir, source=src, days=days)
-            data = {p: d for p in lab.PAIRS if (d := lab.load_pair(p, data_dir)) is not None}
-            if not data:
-                bot.send_message(chat_id=chat_id, text="❌ Не вдалося завантажити дані для Лабораторії.")
-                return
-            merged, pair_stats = lab.collect(data)
-            if pair_stats:
-                database.upsert_backtest_results(pair_stats)
-            rep, split, breakeven = lab.analyze(merged, payout)
-            first, last = min(d.index[0] for d in data.values()), max(d.index[-1] for d in data.values())
-            info = f"{len(data)} пар, {first:%Y-%m-%d} → {last:%Y-%m-%d} ({src})"
-            summary, _ = lab.build_summary(rep, split, breakeven, payout, info)
-            pruned = lab.prune_config_from_report(rep, str(STRATEGIES_CONFIG_FILE), threshold=prune_th, min_trades=min_tr)
-            with _CFG_LOCK:
-                strategies_status.update(load_all_strategy_config(STRATEGIES_CONFIG_FILE))
-            rep_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lab_report.csv")
-            rep.sort_values("d_z", ascending=False).to_csv(rep_path, index=False)
-
-            msg = summary + f"\n\n🧹 <b>Авто-відсів (&lt;{prune_th * 100:.0f}%, ≥{min_tr} угод):</b> вимкнено {len(pruned)} стратегій."
-            send_chunked_html(chat_id, msg)
-            bot.send_message(
-                chat_id=chat_id,
-                text="🗑 Можете одразу видалити всі відсіяні стратегії з бота:",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton(f"🗑 Видалити відсіяні (<{prune_th * 100:.0f}%)", callback_data="del_pruned_ask")],
-                    [InlineKeyboardButton("⚙️ До стратегій (% WR)", callback_data="cat|MAIN")],
-                ]),
-            )
-            if os.path.exists(rep_path):
-                with open(rep_path, "rb") as f:
-                    bot.send_document(chat_id=chat_id, document=f, filename="lab_report.csv")
-        except Exception as e:
-            logger.exception("Помилка Lab")
-            bot.send_message(chat_id=chat_id, text=f"❌ Помилка Лабораторії: {html.escape(str(e)[:120])}")
-        finally:
-            with _LAB_LOCK:
-                _LAB_RUNNING = False
-    threading.Thread(target=worker, daemon=True).start()
-
-
-def handle_lab_run_command(update, context):
-    if require_admin(update):
-        update.message.reply_text("🔬 Запускаю повну Лабораторію по всіх активних стратегіях…")
-        _run_lab_in_thread(update.effective_chat.id)
-
-
-def handle_lab_command(update, context):
-    if not require_admin(update):
-        return
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lab_summary.txt")
-    if not os.path.exists(path):
-        update.message.reply_text("📭 Звіту ще немає. Запустіть через меню «🧪 Бектест» → «🔬 Запустити Lab».")
-        return
-    with open(path, encoding="utf-8") as f:
-        send_chunked_html(update.effective_chat.id, f"<pre>{html.escape(f.read())}</pre>")
-
-
 def fetch_5m(ticker, yahoo):
     history = fetch_finnhub_candles(ticker, count_candles=1500)
     if history.empty:
@@ -1163,7 +1095,7 @@ def inline_main_keyboard(chat_id):
     auto_lbl = "🤖 Автоскан: ON" if chat_id in AUTO_SCAN_CHATS else "🤖 Автоскан: OFF"
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("📡 Сигнал зараз (пара / всі)", callback_data="scan|menu")],
-        [InlineKeyboardButton("🔍 Радар пари (S/R)", callback_data="check_menu"), InlineKeyboardButton("🧪 Бектест і Lab", callback_data="bt_menu|all")],
+        [InlineKeyboardButton("🔍 Радар пари (S/R)", callback_data="check_menu"), InlineKeyboardButton("🧪 Повний бектест", callback_data="fbt_menu")],
         [InlineKeyboardButton("📊 Статистика", callback_data="stats|all"), InlineKeyboardButton("⏳ Активні угоди", callback_data="active_refresh")],
         [InlineKeyboardButton("🎛 Усі налаштування", callback_data="settings|main"), InlineKeyboardButton(f"⚙️ Стратегії ({len(STRATEGIES_META)})", callback_data="cat|MAIN")],
         [InlineKeyboardButton(auto_lbl, callback_data="autoscan_tog"), InlineKeyboardButton("🗑 Скинути БД (GitHub)", callback_data="db_reset_ask")],
@@ -1218,32 +1150,6 @@ def check_pairs_keyboard():
     return InlineKeyboardMarkup(buttons)
 
 
-def backtest_keyboard(mode="all", rt=None):
-    rt = rt or _get_runtime_settings()
-    next_mode = "act" if mode == "all" else "all"
-    cnt = len(STRATEGIES_META)
-    mode_txt = f"📊 Режим: УСІ {cnt} стратегій (змінити)" if mode == "all" else "📊 Режим: Лише активні (змінити)"
-    src_lbl = "Dukascopy" if rt["bt_source"] == "dukascopy" else "Yahoo"
-    buttons = [
-        [InlineKeyboardButton(mode_txt, callback_data="bt_menu|" + next_mode)],
-        [InlineKeyboardButton(f"🔬 Запустити Lab ({cnt} · {src_lbl} {rt['bt_days']}д)", callback_data="lab_run_tg")],
-        [InlineKeyboardButton("🧹 Відсіяти слабкі зараз", callback_data="prune_now"), InlineKeyboardButton("🗑 Видалити відсіяні", callback_data="del_menu|0")],
-        [InlineKeyboardButton("🏛 Тест Класики (1 стр.)", callback_data="bt_classic")],
-        [InlineKeyboardButton("🌐 Бектест ВСІХ 21 пар", callback_data=f"bt_go|ALL|{mode}")],
-        [InlineKeyboardButton("🧪 Повний бектест (як наживо)", callback_data="fbt_menu")],
-    ]
-    row = []
-    for pair in PAIRS_MAP:
-        row.append(InlineKeyboardButton(pair, callback_data=f"bt_go|{pair}|{mode}"))
-        if len(row) == 3:
-            buttons.append(row)
-            row = []
-    if row:
-        buttons.append(row)
-    buttons.append([InlineKeyboardButton("🎛 Налаштування Lab", callback_data="settings|lab"), InlineKeyboardButton("🏠 Меню", callback_data="main_menu")])
-    return InlineKeyboardMarkup(buttons)
-
-
 def settings_menu_keyboard(rt=None):
     rt = rt or _get_runtime_settings()
     wr_pct, pr_pct = int(round(rt["wr_threshold"] * 100)), int(round(rt["prune_threshold"] * 100))
@@ -1258,7 +1164,7 @@ def settings_menu_keyboard(rt=None):
         preset_row,
         [InlineKeyboardButton(f"🎯 Відбір: ≥{rt['min_confidence']}% · Магніт {'ON' if rt['sr_require_near'] else 'OFF'}", callback_data="settings|selection")],
         [InlineKeyboardButton(f"🧩 Збіг: {rt['conflict_mode']} ≥{rt['confluence_threshold']:.1f}", callback_data="settings|confluence"), InlineKeyboardButton(f"⏱ Експ.: {rt['expiry_mode']}", callback_data="settings|expiry")],
-        [InlineKeyboardButton(f"🔬 Lab: {src_lbl} {rt['bt_days']}д · <{pr_pct}%", callback_data="settings|lab"), InlineKeyboardButton(f"🛡 Авто-стоп: <{wr_pct}%", callback_data="settings|thresholds")],
+        [InlineKeyboardButton(f"🧪 Бектест: {src_lbl} {rt['bt_days']}д", callback_data="settings|lab"), InlineKeyboardButton(f"🛡 Авто-стоп: <{wr_pct}%", callback_data="settings|thresholds")],
         [InlineKeyboardButton(f"🌐 Сесії, Графік і Пауза (±{rt['news_blackout_mins']}хв)", callback_data="settings|filters")],
         [InlineKeyboardButton(f"⚙️ Стратегії ({len(STRATEGIES_META)})", callback_data="cat|MAIN"), InlineKeyboardButton("🎯 По парах", callback_data="pairs")],
         [InlineKeyboardButton("🔀 Увімк / Вимк і черга сигналу", callback_data="settings|toggles")],
@@ -1290,7 +1196,7 @@ def full_backtest_keyboard(rt=None):
         [InlineKeyboardButton(f"📅 Глибина: {rt['bt_days']}д (змінити)", callback_data="settings|lab")],
         [InlineKeyboardButton("▶️ Запустити повний бектест", callback_data="fbt_run")],
         [InlineKeyboardButton(("✅ " if rt["approved_only"] else "❌ ") + f"Лише перевірені ({len(_approved_info()['items'])})", callback_data="tgl|approved_only")],
-        [InlineKeyboardButton("⬅️ Назад", callback_data="bt_menu|all")],
+        [InlineKeyboardButton("🏠 Меню", callback_data="main_menu")],
     ])
 
 
@@ -1328,8 +1234,7 @@ def system_settings_keyboard(rt=None):
 
 def lab_settings_keyboard(rt=None):
     rt = rt or _get_runtime_settings()
-    src, days, mt = rt["bt_source"], rt["bt_days"], rt["prune_min_trades"]
-    pcur = int(round(rt["prune_threshold"] * 100))
+    src, days = rt["bt_source"], rt["bt_days"]
     return InlineKeyboardMarkup([
         [
             InlineKeyboardButton(("• Dukascopy •" if src == "dukascopy" else "Dukascopy"), callback_data="set_bt_src|dukascopy"),
@@ -1340,19 +1245,9 @@ def lab_settings_keyboard(rt=None):
             InlineKeyboardButton(("• 90д •" if days == 90 else "90д"), callback_data="set_bt_days|90"),
             InlineKeyboardButton(("• 180д •" if days == 180 else "180д"), callback_data="set_bt_days|180"),
         ],
-        [
-            InlineKeyboardButton(("• ≥10 угод •" if mt == 10 else "≥10"), callback_data="set_mintr|10"),
-            InlineKeyboardButton(("• ≥15 •" if mt == 15 else "≥15"), callback_data="set_mintr|15"),
-            InlineKeyboardButton(("• ≥20 •" if mt == 20 else "≥20"), callback_data="set_mintr|20"),
-            InlineKeyboardButton(("• ≥30 •" if mt == 30 else "≥30"), callback_data="set_mintr|30"),
-        ],
-        [InlineKeyboardButton((f"• <{v}% •" if pcur == v else f"<{v}%"), callback_data=f"set_prune|{v}") for v in (45, 48, 50)],
-        [InlineKeyboardButton((f"• <{v}% •" if pcur == v else f"<{v}%"), callback_data=f"set_prune|{v}") for v in (52, 55, 56)],
-        [InlineKeyboardButton("🔬 Запустити бектест (Lab)", callback_data="lab_run_tg")],
-        [InlineKeyboardButton("🧹 Вимкнути слабкі", callback_data="prune_now"), InlineKeyboardButton("🗑 Видалити слабкі", callback_data="del_menu|0")],
+        [InlineKeyboardButton("▶️ Запустити повний бектест", callback_data="fbt_run")],
         [InlineKeyboardButton("⬅️ Назад до налаштувань", callback_data="settings|main")],
     ])
-
 
 def thresholds_keyboard(rt=None):
     rt = rt or _get_runtime_settings()
@@ -1635,7 +1530,7 @@ def _settings_summary_text(rt=None):
         "🎛 <b>Налаштування бота</b>\n"
         f"• Профіль: <b>{p_lbl}</b> · Активних стратегій: <b>{len(STRATEGIES_META)}</b> (видалено: {len(load_deleted_strategies())})\n"
         f"• Сигнали: збіг <b>{rt['conflict_mode']} ≥{rt['confluence_threshold']:.1f}</b> · впевненість <b>≥{rt['min_confidence']}%</b> · Магніт <b>{'ON' if rt['sr_require_near'] else 'OFF'}</b>\n"
-        f"• Бектест (Lab): <b>{src_lbl} {rt['bt_days']}д</b> · відсів <b>&lt;{rt['prune_threshold'] * 100:.0f}%</b> (≥{rt['prune_min_trades']} угод)\n"
+        f"• Бектест: <b>{src_lbl} {rt['bt_days']}д</b> (затримка {rt['bt_delay']}с)\n"
         f"• Захист: авто-стоп <b>&lt;{rt['wr_threshold'] * 100:.0f}%</b> · пауза <b>{cd_lbl}</b> · графік <b>{sched_lbl}</b>\n"
         f"• ШІ-помічник: <b>{ai_lbl}</b> · Новини: <b>±{rt['news_blackout_mins']} хв ({'ON' if rt['news_filter'] else 'OFF'})</b>"
     )
@@ -1834,7 +1729,7 @@ def handle_message(update, context):
     elif text == "📊 Статистика":
         message.reply_text(show_stats(chat_id), parse_mode="HTML", reply_markup=stats_keyboard())
     elif text == "🧪 Бектест":
-        message.reply_text("🧪 <b>Інтерактивний бектест і Lab</b>", parse_mode="HTML", reply_markup=backtest_keyboard("all"))
+        message.reply_text(_full_backtest_text(), parse_mode="HTML", reply_markup=full_backtest_keyboard())
     elif text == "🎛 Налаштування":
         if require_admin(update):
             rt = _get_runtime_settings()
@@ -1948,38 +1843,6 @@ def handle_export_command(update, context):
     writer.writerow(columns)
     writer.writerows(rows)
     update.effective_message.reply_document(document=io.BytesIO(buffer.getvalue().encode("utf-8-sig")), filename="signals_export.csv")
-
-
-def _run_backtest_async(chat_id, pair, include_all):
-    settings, rt = dict(strategies_status), _get_runtime_settings()
-    def worker():
-        try:
-            if pair == "ALL":
-                report, stats_rows = run_full_backtest_all_with_stats(strategies_status=settings, include_all_strategies=include_all, payout=rt["payout"], wr_threshold=rt["wr_threshold"], expiry_mode=rt["expiry_mode"], source=rt["bt_source"], days=rt["bt_days"])
-            else:
-                report, stats_rows = run_full_backtest_with_stats(pair, strategies_status=settings, include_all_strategies=include_all, payout=rt["payout"], wr_threshold=rt["wr_threshold"], expiry_mode=rt["expiry_mode"], source=rt["bt_source"], days=rt["bt_days"])
-
-            if stats_rows:
-                database.upsert_backtest_results(stats_rows)
-                if settings.get("auto_disable_49", True):
-                    events = database.evaluate_and_apply_auto_disable(source="BACKTEST", pair_filter=None if pair == "ALL" else pair, threshold=rt["wr_threshold"])
-                    auto_msg = _sync_auto_disable_events(events, wr_threshold=rt["wr_threshold"])
-                    if auto_msg:
-                        report += f"\n\n🛡 <b>Авто-вимкнення (&lt;{rt['wr_threshold'] * 100:.0f}% WR):</b>\n" + auto_msg
-                if pair == "ALL":
-                    pruned = prune_strategies_below_threshold(stats_rows, STRATEGIES_CONFIG_FILE, min_wr=rt["prune_threshold"], min_trades=rt["prune_min_trades"])
-                    if pruned["disabled"]:
-                        with _CFG_LOCK:
-                            strategies_status.update(load_all_strategy_config(STRATEGIES_CONFIG_FILE))
-                        report += f"\n\n🧹 <b>Відсіяно нижче {rt['prune_threshold'] * 100:.0f}%:</b> {len(pruned['disabled'])} стратегій (готові до повного видалення в меню «🗑 Видалити відсіяні»)."
-
-            send_chunked_html(chat_id, report)
-            if pair == "ALL" and stats_rows:
-                bot.send_document(chat_id=chat_id, document=io.BytesIO(build_backtest_csv(stats_rows, wr_threshold=rt["wr_threshold"], prune_th=rt["prune_threshold"])), filename="backtest_matrix.csv", caption="📊 Матриця бектесту: Пара × Стратегія")
-        except Exception:
-            logger.exception("Помилка бектесту (%s)", pair)
-            bot.send_message(chat_id=chat_id, text="❌ Не вдалося виконати бектест.")
-    threading.Thread(target=worker, daemon=True).start()
 
 
 def _full_backtest_job(rt: dict) -> dict:
@@ -2206,31 +2069,6 @@ def handle_callback(update, context):
     elif action == "qc" and len(parts) == 2 and (parts[1] == "ALL" or parts[1] in PAIRS_MAP):
         signal_queue.cancel((chat_id, parts[1]))
         _safe_edit(query, "❌ Очікування сигналу скасовано.", reply_markup=_scan_done_keyboard(parts[1]))
-    elif action == "bt_classic":
-        rt = _get_runtime_settings()
-        _safe_edit(query, f"🏛 Запускаю окремий тест 2 класичних стратегій по 21 парі ({rt['bt_source']} {rt['bt_days']}д)…", parse_mode="HTML")
-        def _run_classic_bt():
-            try:
-                cls_cfg = {"CLASSIC_FLAT_1M": True, "session_filter": False, "regime_filter": False}
-                report, stats_rows = run_full_backtest_all_with_stats(
-                    strategies_status=cls_cfg, include_all_strategies=False, payout=rt["payout"],
-                    wr_threshold=rt["wr_threshold"], expiry_mode=rt["expiry_mode"], source=rt["bt_source"], days=rt["bt_days"],
-                )
-                if stats_rows:
-                    database.upsert_backtest_results(stats_rows)
-                send_chunked_html(chat_id, report)
-            except Exception as e:
-                logger.exception("Помилка тесту Класики")
-                bot.send_message(chat_id=chat_id, text=f"❌ Помилка тесту Класики: {html.escape(str(e)[:120])}")
-        threading.Thread(target=_run_classic_bt, daemon=True).start()
-    elif action == "bt_menu" and len(parts) == 2 and parts[1] in ("all", "act"):
-        _safe_edit(query, "🧪 <b>Інтерактивний бектест і Lab</b>", parse_mode="HTML", reply_markup=backtest_keyboard(parts[1]))
-    elif action == "bt_go" and len(parts) == 3 and parts[2] in ("all", "act"):
-        pair = parts[1]
-        if pair != "ALL" and pair not in PAIRS_MAP:
-            return
-        _safe_edit(query, f"⏳ Запускаю бектест: <b>{html.escape(pair)}</b>…", parse_mode="HTML")
-        _run_backtest_async(chat_id, pair, parts[2] == "all")
     elif action == "risk":
         _safe_edit(query, "ℹ️ Калькулятор ставки вилучено.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🏠 Меню", callback_data="main_menu")]]))
     elif action in (
@@ -2238,7 +2076,7 @@ def handle_callback(update, context):
         "stats_clear_ask", "stats_clear_confirm", "db_reset_ask", "db_reset_confirm",
         "autodis_list", "autodis_en", "mute1h", "settings", "set_wr", "set_prune", "set_mintr",
         "set_bt_src", "set_bt_days", "set_conf", "set_cmod", "set_emod", "set_news", "set_tz", "set_minconf", "tog_sr_near",
-        "tgl", "set_queue", "fbt_menu", "fbt_delay", "fbt_run", "lab_run_tg", "prune_now", "del_menu", "del_pruned_ask", "del_pruned_confirm",
+        "tgl", "set_queue", "fbt_menu", "fbt_delay", "fbt_run", "del_menu", "del_pruned_ask", "del_pruned_confirm",
         "del_one", "del_one_ok", "del_restore_ask", "del_restore_confirm", "review",
         "set_preset", "set_as_sched", "set_as_off", "set_cd", "radar_ai", "tog_ai_mode",
     ):
@@ -2250,17 +2088,6 @@ def handle_callback(update, context):
                 query.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔕 На паузі (1г)", callback_data=f"st_stat|{parts[1]}")], [InlineKeyboardButton("🏠 Меню", callback_data="main_menu")]]))
             except Exception:
                 pass
-        elif action == "lab_run_tg":
-            _safe_edit(query, "🔬 <b>Запущено повний Lab по всіх активних стратегіях...</b>\nЗвіт і файл з'являться в чаті після завершення.", parse_mode="HTML", reply_markup=backtest_keyboard("all"))
-            _run_lab_in_thread(chat_id)
-        elif action == "prune_now":
-            rt = _get_runtime_settings()
-            res = prune_strategies_below_threshold(None, STRATEGIES_CONFIG_FILE, min_wr=rt["prune_threshold"], min_trades=rt["prune_min_trades"])
-            with _CFG_LOCK:
-                strategies_status.update(load_all_strategy_config(STRATEGIES_CONFIG_FILE))
-            cnt = len(res["disabled"])
-            txt = f"🧹 <b>Авто-відсів (&lt;{rt['prune_threshold'] * 100:.0f}%, ≥{rt['prune_min_trades']} угод):</b> вимкнено {cnt} стратегій."
-            _safe_edit(query, txt, parse_mode="HTML", reply_markup=delete_strategies_keyboard(rt=rt))
         elif action == "del_menu":
             page = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
             rt = _get_runtime_settings()
@@ -2326,7 +2153,7 @@ def handle_callback(update, context):
             elif sub == "thresholds":
                 _safe_edit(query, f"🎚 <b>Пороги WR%</b>\nАвто-вимкнення: <b>{rt['wr_threshold'] * 100:.0f}%</b> · Відсів: <b>{rt['prune_threshold'] * 100:.0f}%</b>", parse_mode="HTML", reply_markup=thresholds_keyboard(rt))
             elif sub == "lab":
-                _safe_edit(query, f"🔬 <b>Налаштування Lab / Бектесту</b>\nДжерело: <b>{rt['bt_source']}</b> · Глибина: <b>{rt['bt_days']}д</b> · Мін. угод: <b>{rt['prune_min_trades']}</b>", parse_mode="HTML", reply_markup=lab_settings_keyboard(rt))
+                _safe_edit(query, f"🧪 <b>Налаштування бектесту</b>\nДжерело: <b>{rt['bt_source']}</b> · Глибина: <b>{rt['bt_days']}д</b>", parse_mode="HTML", reply_markup=lab_settings_keyboard(rt))
             elif sub == "confluence":
                 _safe_edit(query, f"🧩 <b>Конфлюентність</b> ({rt['conflict_mode']} · ≥ {rt['confluence_threshold']:.1f})", parse_mode="HTML", reply_markup=confluence_keyboard(rt))
             elif sub == "expiry":
@@ -2489,10 +2316,10 @@ def handle_callback(update, context):
         elif action == "pairs":
             _safe_edit(query, "🎯 Оберіть пару:", reply_markup=pairs_keyboard(database.get_auto_disabled_map()))
         elif action == "pair" and len(parts) == 2 and parts[1] in PAIRS_MAP:
-            _safe_edit(query, f"🎯 Стратегії для <b>{html.escape(parts[1])}</b>", parse_mode="HTML", reply_markup=strategy_keyboard(pair=parts[1]))
+            _safe_edit(query, _pair_strategies_header(parts[1]), parse_mode="HTML", reply_markup=strategy_keyboard(pair=parts[1]))
         elif action == "pair_all" and len(parts) == 3 and parts[1] in PAIRS_MAP:
             database.set_pair_bulk_strategy_status(parts[1], list(ALL_STRATEGY_KEYS), parts[2] == "1")
-            _safe_edit(query, f"🎯 Стратегії для <b>{html.escape(parts[1])}</b>", parse_mode="HTML", reply_markup=strategy_keyboard(pair=parts[1]))
+            _safe_edit(query, _pair_strategies_header(parts[1]), parse_mode="HTML", reply_markup=strategy_keyboard(pair=parts[1]))
         elif action == "pcat" and len(parts) >= 3 and parts[1] in PAIRS_MAP and parts[2] in STRATEGY_CATEGORIES:
             page = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
             _safe_edit(query, f"🎯 {html.escape(parts[1])} · {html.escape(STRATEGY_CATEGORIES[parts[2]])}", parse_mode="HTML", reply_markup=strategy_keyboard(category=parts[2], pair=parts[1], page=page))
@@ -2542,24 +2369,7 @@ def handle_callback(update, context):
 
 
 def handle_backtest_command(update, context):
-    args = [a.upper() for a in (context.args or [])]
-    if not args:
-        update.effective_message.reply_text("🧪 <b>Інтерактивний бектест і Lab</b>", parse_mode="HTML", reply_markup=backtest_keyboard("all"))
-        return
-    rev_only = "REV" in args
-    args = [a for a in args if a != "REV"]
-    pair = args[0] if args else "ALL"
-    if pair != "ALL" and pair not in PAIRS_MAP:
-        update.effective_message.reply_text("Невідома пара. Приклад: /backtest EUR/USD або /backtest ALL")
-        return
-    chat_id = update.effective_chat.id
-    if rev_only:
-        update.effective_message.reply_text(f"📊 REV 5m ({pair}) · порівнюю сесії OFF / ON…")
-        settings = dict(strategies_status)
-        threading.Thread(target=lambda: [send_chunked_html(chat_id, r) for r in (run_backtest_all_detailed(strategies_status=settings) if pair == "ALL" else [run_backtest(pair, strategies_status=settings)])], daemon=True).start()
-    else:
-        update.effective_message.reply_text(f"🧪 Запускаю бектест по всіх {len(STRATEGIES_META)} стратегіях для <b>{html.escape(pair)}</b>…", parse_mode="HTML")
-        _run_backtest_async(chat_id, pair, include_all=True)
+    update.effective_message.reply_text(_full_backtest_text(), parse_mode="HTML", reply_markup=full_backtest_keyboard())
 
 
 def send_daily_report(now=None):
@@ -2611,8 +2421,6 @@ def main():
     updater.dispatcher.add_handler(CommandHandler("health", handle_health_command))
     updater.dispatcher.add_handler(CommandHandler("backtest", handle_backtest_command))
     updater.dispatcher.add_handler(CommandHandler("export", handle_export_command))
-    updater.dispatcher.add_handler(CommandHandler("lab_run", handle_lab_run_command))
-    updater.dispatcher.add_handler(CommandHandler("lab", handle_lab_command))
     updater.dispatcher.add_handler(MessageHandler(Filters.text & ~Filters.command, handle_message))
     updater.dispatcher.add_handler(MessageHandler(Filters.photo, handle_photo))
     updater.dispatcher.add_handler(CallbackQueryHandler(handle_callback))
