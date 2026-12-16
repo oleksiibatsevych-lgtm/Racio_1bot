@@ -53,7 +53,7 @@
   "CH4_EMA_CTX_1M": true,
   "XPR_CCY_STR_5M": true,
   "XPR_SPREAD_Z_5M": true,
-  "QNT_GK_EXP_5M": true,
-  "SOROKIN_COMP_BRK_5M": true,
-  "SOROKIN_SR_FLIP_5M": true
+  "QNT_GK_EXP_5M": false,
+  "SOROKIN_COMP_BRK_5M": false,
+  "SOROKIN_SR_FLIP_5M": false
 }

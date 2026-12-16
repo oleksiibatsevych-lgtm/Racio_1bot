@@ -83,6 +83,51 @@ def init_db():
             cursor.execute("CREATE TABLE IF NOT EXISTS bot_settings (setting_key VARCHAR(64) PRIMARY KEY, setting_value TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);")
             cursor.execute("CREATE TABLE IF NOT EXISTS filtered_logs (id SERIAL PRIMARY KEY, chat_id BIGINT, log_text TEXT, timestamp REAL);")
             cursor.execute("CREATE TABLE IF NOT EXISTS system_prompts (prompt_key VARCHAR(100) PRIMARY KEY, prompt_text TEXT);")
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS journal_trades (
+                    trade_uuid VARCHAR(100) PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    direction VARCHAR(16),
+                    expiry VARCHAR(24),
+                    expiry_sec INT DEFAULT 0,
+                    asset VARCHAR(64),
+                    is_otc BOOLEAN DEFAULT FALSE,
+                    open_time TIMESTAMP,
+                    close_time TIMESTAMP,
+                    open_price DOUBLE PRECISION,
+                    close_price DOUBLE PRECISION,
+                    stake DOUBLE PRECISION DEFAULT 0,
+                    profit DOUBLE PRECISION DEFAULT 0,
+                    currency VARCHAR(16) DEFAULT '$',
+                    session_id VARCHAR(64),
+                    imported_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS journal_settings (
+                    user_id BIGINT PRIMARY KEY,
+                    deposit_start DOUBLE PRECISION DEFAULT 0,
+                    deposit_currency VARCHAR(16) DEFAULT '$',
+                    goal_amount DOUBLE PRECISION DEFAULT 0,
+                    goal_pct DOUBLE PRECISION DEFAULT 0,
+                    reminder_enabled BOOLEAN DEFAULT TRUE,
+                    reminder_hour INT DEFAULT 21,
+                    reminder_minute INT DEFAULT 0,
+                    last_reminder_date VARCHAR(16),
+                    cycle_started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS journal_adjustments (
+                    id SERIAL PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    adj_type VARCHAR(24) NOT NULL,
+                    amount DOUBLE PRECISION DEFAULT 0,
+                    note TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
             cursor.execute("UPDATE signals SET status = 'PENDING' WHERE status = 'PROCESSING';")
         conn.commit()
     except Exception as e:
@@ -888,6 +933,217 @@ def clear_all_stats():
         return True
     except Exception:
         return False
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+# ==============================================================================
+# TRADING JOURNAL (Щоденник трейдера)
+# ==============================================================================
+
+def upsert_journal_trades(user_id: int, trades: list[dict], session_id: str) -> tuple[list[dict], int]:
+    """Insert trades deduplicated by trade_uuid. Returns (newly_inserted_trades, duplicate_count)."""
+    if not trades:
+        return [], 0
+    conn = None
+    inserted = []
+    dupes = 0
+    try:
+        conn = get_connection()
+        with conn.cursor() as cursor:
+            for t in trades:
+                cursor.execute(
+                    """
+                    INSERT INTO journal_trades (
+                        trade_uuid, user_id, direction, expiry, expiry_sec, asset, is_otc,
+                        open_time, close_time, open_price, close_price, stake, profit, currency, session_id
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (trade_uuid) DO NOTHING
+                    RETURNING trade_uuid;
+                    """,
+                    (
+                        t["trade_uuid"], user_id, t["direction"], t["expiry"], int(t["expiry_sec"]),
+                        t["asset"], bool(t["is_otc"]), t["open_time"], t["close_time"],
+                        t["open_price"], t["close_price"], float(t["stake"]), float(t["profit"]),
+                        t["currency"], session_id,
+                    ),
+                )
+                row = cursor.fetchone()
+                if row:
+                    inserted.append(t)
+                else:
+                    dupes += 1
+        conn.commit()
+        return inserted, dupes
+    except Exception as e:
+        logger.error(f"⚠️ Помилка upsert_journal_trades: {e}")
+        if conn is not None:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        return [], 0
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def get_journal_trades(user_id: int, since_dt=None) -> list[dict]:
+    conn = None
+    try:
+        conn = get_connection()
+        with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+            if since_dt is not None:
+                cursor.execute(
+                    "SELECT * FROM journal_trades WHERE user_id = %s AND open_time >= %s ORDER BY open_time ASC;",
+                    (user_id, since_dt),
+                )
+            else:
+                cursor.execute(
+                    "SELECT * FROM journal_trades WHERE user_id = %s ORDER BY open_time ASC;",
+                    (user_id,),
+                )
+            return [dict(r) for r in cursor.fetchall()]
+    except Exception as e:
+        logger.error(f"⚠️ Помилка get_journal_trades: {e}")
+        return []
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def get_journal_settings(user_id: int) -> dict:
+    conn = None
+    default = {
+        "user_id": user_id,
+        "deposit_start": 0.0,
+        "deposit_currency": "$",
+        "goal_amount": 0.0,
+        "goal_pct": 0.0,
+        "reminder_enabled": True,
+        "reminder_hour": 21,
+        "reminder_minute": 0,
+        "last_reminder_date": None,
+        "cycle_started_at": None,
+    }
+    try:
+        conn = get_connection()
+        with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("SELECT * FROM journal_settings WHERE user_id = %s;", (user_id,))
+            row = cursor.fetchone()
+            if row:
+                return dict(row)
+        return default
+    except Exception as e:
+        logger.error(f"⚠️ Помилка get_journal_settings: {e}")
+        return default
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def save_journal_settings(user_id: int, **kwargs) -> bool:
+    conn = None
+    try:
+        cur = get_journal_settings(user_id)
+        cur.update(kwargs)
+        conn = get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO journal_settings (
+                    user_id, deposit_start, deposit_currency, goal_amount, goal_pct,
+                    reminder_enabled, reminder_hour, reminder_minute, last_reminder_date,
+                    cycle_started_at, updated_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, CURRENT_TIMESTAMP), CURRENT_TIMESTAMP)
+                ON CONFLICT (user_id) DO UPDATE SET
+                    deposit_start = EXCLUDED.deposit_start,
+                    deposit_currency = EXCLUDED.deposit_currency,
+                    goal_amount = EXCLUDED.goal_amount,
+                    goal_pct = EXCLUDED.goal_pct,
+                    reminder_enabled = EXCLUDED.reminder_enabled,
+                    reminder_hour = EXCLUDED.reminder_hour,
+                    reminder_minute = EXCLUDED.reminder_minute,
+                    last_reminder_date = EXCLUDED.last_reminder_date,
+                    cycle_started_at = COALESCE(EXCLUDED.cycle_started_at, journal_settings.cycle_started_at),
+                    updated_at = CURRENT_TIMESTAMP;
+                """,
+                (
+                    user_id,
+                    float(cur.get("deposit_start") or 0.0),
+                    str(cur.get("deposit_currency") or "$"),
+                    float(cur.get("goal_amount") or 0.0),
+                    float(cur.get("goal_pct") or 0.0),
+                    bool(cur.get("reminder_enabled", True)),
+                    int(cur.get("reminder_hour", 21)),
+                    int(cur.get("reminder_minute", 0)),
+                    cur.get("last_reminder_date"),
+                    cur.get("cycle_started_at"),
+                ),
+            )
+        conn.commit()
+        return True
+    except Exception as e:
+        logger.error(f"⚠️ Помилка save_journal_settings: {e}")
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def add_journal_adjustment(user_id: int, adj_type: str, amount: float, note: str = "") -> bool:
+    conn = None
+    try:
+        conn = get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO journal_adjustments (user_id, adj_type, amount, note) VALUES (%s, %s, %s, %s);",
+                (user_id, adj_type, float(amount), note),
+            )
+        conn.commit()
+        return True
+    except Exception as e:
+        logger.error(f"⚠️ Помилка add_journal_adjustment: {e}")
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def get_journal_adjustments(user_id: int, since_dt=None) -> list[dict]:
+    conn = None
+    try:
+        conn = get_connection()
+        with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+            if since_dt is not None:
+                cursor.execute(
+                    "SELECT * FROM journal_adjustments WHERE user_id = %s AND created_at >= %s ORDER BY created_at ASC;",
+                    (user_id, since_dt),
+                )
+            else:
+                cursor.execute(
+                    "SELECT * FROM journal_adjustments WHERE user_id = %s ORDER BY created_at ASC;",
+                    (user_id,),
+                )
+            return [dict(r) for r in cursor.fetchall()]
+    except Exception as e:
+        logger.error(f"⚠️ Помилка get_journal_adjustments: {e}")
+        return []
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def get_journal_reminder_users() -> list[dict]:
+    conn = None
+    try:
+        conn = get_connection()
+        with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute("SELECT * FROM journal_settings WHERE reminder_enabled = TRUE;")
+            return [dict(r) for r in cursor.fetchall()]
+    except Exception:
+        return []
     finally:
         if conn is not None:
             conn.close()

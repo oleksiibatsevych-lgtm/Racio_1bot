@@ -9,3 +9,5 @@ psycopg2-binary>=2.9.9
 websocket-client>=1.8.0
 tzdata>=2024.1
 dukascopy-python>=6.0.0
+matplotlib>=3.8.0
+openpyxl>=3.1.0

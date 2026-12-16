@@ -26,6 +26,8 @@ import database
 import db_reset
 import manual_queue
 import sr_levels
+import chart_generator
+import journal_manager
 import tick_candles
 from ai_advisor import ai_advisor_instance
 from calendar_filter import get_upcoming_news, is_high_impact_news_time
@@ -251,7 +253,7 @@ def _get_runtime_settings():
         "timezone": str(DEFAULT_TIMEZONE),
         "min_confidence": int(MIN_CONFIDENCE_PCT),
         "sr_require_near": bool(SR_REQUIRE_NEAR),
-        "autoscan_schedule": "24_5",
+        "autoscan_schedule": "day_window",
         "autoscan_offset_sec": 1,
         "loss_cooldown_limit": 2,
         "loss_cooldown_mins": 30,
@@ -290,7 +292,7 @@ def _get_runtime_settings():
             defaults["min_confidence"] = max(0, min(90, int(float(raw["min_confidence"]))))
         if "sr_require_near" in raw:
             defaults["sr_require_near"] = str(raw["sr_require_near"]).lower() in ("1", "true", "yes")
-        if raw.get("autoscan_schedule") in ("24_5", "active_sessions"):
+        if raw.get("autoscan_schedule") in ("day_window", "24_5", "active_sessions"):
             defaults["autoscan_schedule"] = raw["autoscan_schedule"]
         if str(raw.get("autoscan_offset_sec")) in ("1", "3", "5"):
             defaults["autoscan_offset_sec"] = int(raw["autoscan_offset_sec"])
@@ -628,7 +630,14 @@ def start_auto_scanner_loop():
             try:
                 if AUTO_SCAN_CHATS:
                     rt_as = _get_runtime_settings()
-                    if rt_as.get("autoscan_schedule") == "active_sessions" and session_name(get_utc_now()) not in ("London", "Overlap", "NY"):
+                    _sched_mode = rt_as.get("autoscan_schedule", "day_window")
+                    try:
+                        _now_loc = datetime.now(ZoneInfo(rt_as.get("timezone") or "Europe/Kyiv"))
+                    except Exception:
+                        _now_loc = datetime.now(ZoneInfo("Europe/Kyiv"))
+                    _is_weekend = _now_loc.weekday() >= 5
+                    _is_night = (_now_loc.hour, _now_loc.minute) >= (22, 30) or (_now_loc.hour, _now_loc.minute) < (9, 0)
+                    if _is_weekend or (_sched_mode == "day_window" and _is_night) or (_sched_mode == "active_sessions" and session_name(get_utc_now()) not in ("London", "Overlap", "NY")):
                         time.sleep(max(1.0, (60.0 + float(_get_runtime_settings().get("autoscan_offset_sec", 1))) - (time.time() % 60)))
                         continue
                     tilt_ok, tilt_reason = anti_tilt.check(database.get_recent_closed_signals) if rt_as.get("anti_tilt", True) else (True, "OK")
@@ -737,6 +746,75 @@ def build_mtf_frames(ticker, yahoo, df_5m, include_all_tfs=False):
         if not df_60m.empty:
             frames["60m"] = df_60m
     return frames
+
+
+_PRE_ALERT_TS = {}
+JOURNAL_INPUT_STATE = {}
+
+
+def _send_signal_chart_async(chat_id, pair_name, df, direction=None, entry_price=None, sr_plan=None, tf_label="5M", subtitle="", reply_to_message_id=None):
+    def _worker():
+        try:
+            buf = chart_generator.render_signal_chart(
+                pair_name=pair_name, df=df, direction=direction,
+                entry_price=entry_price, sr_plan=sr_plan, tf_label=tf_label, subtitle=subtitle,
+            )
+            if buf:
+                cap = f"📊 <b>{html.escape(pair_name)}</b> · {html.escape(tf_label)}"
+                if direction:
+                    cap += f" · <b>{html.escape(str(direction))}</b>"
+                if subtitle:
+                    cap += f" | {html.escape(subtitle)}"
+                bot.send_photo(
+                    chat_id=chat_id, photo=buf, caption=cap[:1000], parse_mode="HTML",
+                    reply_to_message_id=reply_to_message_id, allow_sending_without_reply=True,
+                )
+        except Exception as e:
+            logger.debug(f"Chart send skip for {pair_name}: {e}")
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def journal_menu_keyboard(settings: dict) -> InlineKeyboardMarkup:
+    rem_on = bool(settings.get("reminder_enabled", True))
+    rem_lbl = "⏰ Нагадування: ON" if rem_on else "⏰ Нагадування: OFF"
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📅 За день", callback_data="jrn|day"), InlineKeyboardButton("📈 За весь цикл", callback_data="jrn|cycle")],
+        [InlineKeyboardButton("🔍 Розбір помилок", callback_data="jrn|errors"), InlineKeyboardButton("💰 Депозит і ціль", callback_data="jrn|dep_menu")],
+        [InlineKeyboardButton(rem_lbl, callback_data="jrn|rem_tog"), InlineKeyboardButton("📥 Експорт CSV", callback_data="jrn|export_csv")],
+        [InlineKeyboardButton("🏠 Меню", callback_data="main_menu")],
+    ])
+
+
+def journal_deposit_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("💵 Вказати депозит", callback_data="jrn|set_dep"), InlineKeyboardButton("➖ Вивід / + поповнення", callback_data="jrn|adj_dep")],
+        [InlineKeyboardButton("🎯 Задати ціль ($)", callback_data="jrn|set_goal_amt"), InlineKeyboardButton("🎯 Задати ціль (%)", callback_data="jrn|set_goal_pct")],
+        [InlineKeyboardButton("🔄 Обнулити цикл (новий старт)", callback_data="jrn|reset_cycle")],
+        [InlineKeyboardButton("⬅️ До щоденника", callback_data="jrn|menu")],
+    ])
+
+
+def _journal_overview_text(user_id: int) -> tuple[str, dict]:
+    rt = _get_runtime_settings()
+    settings = database.get_journal_settings(user_id)
+    trades = database.get_journal_trades(user_id)
+    adjs = database.get_journal_adjustments(user_id)
+    info = journal_manager.compute_deposit_and_goal(trades, settings, adjs, tz_name=rt["timezone"])
+    cur = html.escape(info["currency"])
+    lines = [
+        "📒 <b>Щоденник трейдера</b>",
+        "Просто надішліть у чат файл виписки брокера <b>.xlsx</b> — можна кілька разів на день після кожної сесії (дублікати автоматично відсіюються).",
+        "",
+        f"• Сьогодні: <b>{info['day']['wins']}W/{info['day']['losses']}L</b> ({info['day']['wr']:.1f}%) · <b>{info['day']['net']:+.2f} {cur}</b>"
+        + (f" ({info['day']['pct']:+.2f}%)" if info["day"]["pct"] is not None else ""),
+        f"• Тиждень: <b>{info['week']['wins']}W/{info['week']['losses']}L</b> ({info['week']['wr']:.1f}%) · <b>{info['week']['net']:+.2f} {cur}</b>"
+        + (f" ({info['week']['pct']:+.2f}%)" if info["week"]["pct"] is not None else ""),
+        f"• Цикл: <b>{info['cycle']['wins']}W/{info['cycle']['losses']}L</b> ({info['cycle']['wr']:.1f}%) · <b>{info['cycle']['net']:+.2f} {cur}</b>"
+        + (f" ({info['cycle']['pct']:+.2f}%)" if info["cycle"]["pct"] is not None else ""),
+    ]
+    if info["deposit_start"] > 0:
+        lines.append(f"💰 Баланс: <b>{info['current_balance']:.2f} {cur}</b> (старт циклу: {info['deposit_start']:.2f} {cur})")
+    return "\n".join(lines), settings
 
 
 def signal_action_keyboard(strategy_key):
@@ -905,6 +983,18 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
             expiration = get_strategy_expiration(cand)
             text = signal_card(pair_name, cand, entry, now, tz_name=rt["timezone"])
             message = bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=signal_action_keyboard(cand["strategy"]))
+            try:
+                _tf_df = frames.get(tf_label.lower()) if isinstance(frames, dict) else None
+                if _tf_df is None and isinstance(frames, dict):
+                    _tf_df = frames.get("5m") or frames.get("1m")
+                _sr_for_chart = sr_levels.analyze_pair_sr(pair_name, frames.get("5m"), frames.get("15m"), frames.get("60m"), live_price=entry) if isinstance(frames, dict) else None
+                _send_signal_chart_async(
+                    chat_id, pair_name, _tf_df, direction=cand.get("signal"),
+                    entry_price=entry, sr_plan=_sr_for_chart, tf_label=tf_label.upper(),
+                    subtitle=f"{cand.get('strategy', '')} ({expiration}хв)", reply_to_message_id=message.message_id,
+                )
+            except Exception:
+                pass
             sig_id = database.save_signal(
                 chat_id=chat_id, message_id=message.message_id, ticker=ticker_finnhub, signal_type=cand["signal"],
                 entry_price=entry, primary_tf=tf_label, score=cand.get("confirmations", 0), expiration_mins=expiration,
@@ -965,6 +1055,26 @@ def analyze_single_pair(chat_id, pair_name, ticker_finnhub, auto_mode=False, sta
         for cand in cands:
             if process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=frames, auto_mode=auto_mode)[0]:
                 return True
+        if auto_mode and sr_plan and sr_plan.get("ok") and sr_plan.get("readiness") in ("GO", "NEAR"):
+            try:
+                rec_dir = sr_plan.get("recommended_direction")
+                dist_atr = sr_plan.get("best_dist_atr")
+                if rec_dir in ("CALL", "PUT") and dist_atr is not None and 0.0 <= float(dist_atr) <= 0.65:
+                    sp = preview_pair_signals(pair_name, frames, now, dict(strategies_status), pair_enabled=database.get_pair_strategy_status)
+                    votes = len(sp.get("call_strats") or []) if rec_dir == "CALL" else len(sp.get("put_strats") or [])
+                    if votes >= 2 and (time.time() - _PRE_ALERT_TS.get((chat_id, pair_name), 0.0)) > 900:
+                        _PRE_ALERT_TS[(chat_id, pair_name)] = time.time()
+                        bot.send_message(
+                            chat_id=chat_id,
+                            text=(
+                                f"⚡ <b>Готується сетап: {html.escape(pair_name)} ({rec_dir})</b>\n"
+                                f"Ціна біля S/R ({float(dist_atr):.2f} ATR), вже <b>{votes}</b> стратегії сходяться. "
+                                f"Підготуйте пару у брокера."
+                            ),
+                            parse_mode="HTML",
+                        )
+            except Exception:
+                pass
         return False
     except Exception:
         logger.exception("Помилка аналізу пари %s", pair_name)
@@ -1086,8 +1196,8 @@ def main_keyboard(chat_id):
     return ReplyKeyboardMarkup([
         [KeyboardButton("📡 Сигнал зараз"), KeyboardButton("🤖 Автоскан ON" if chat_id in AUTO_SCAN_CHATS else "🤖 Автоскан OFF")],
         [KeyboardButton("🔥 Скринер пар"), KeyboardButton("🔍 Радар пари")],
-        [KeyboardButton("📊 Статистика"), KeyboardButton("🧪 Бектест")],
-        [KeyboardButton("🎛 Налаштування"), KeyboardButton("⚙️ Стратегії")],
+        [KeyboardButton("📒 Щоденник"), KeyboardButton("📊 Статистика")],
+        [KeyboardButton("🧪 Бектест"), KeyboardButton("🎛 Налаштування"), KeyboardButton("⚙️ Стратегії")],
     ], resize_keyboard=True)
 
 
@@ -1096,7 +1206,8 @@ def inline_main_keyboard(chat_id):
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("📡 Сигнал зараз (пара / всі)", callback_data="scan|menu")],
         [InlineKeyboardButton("🔍 Радар пари (S/R)", callback_data="check_menu"), InlineKeyboardButton("🧪 Повний бектест", callback_data="fbt_menu")],
-        [InlineKeyboardButton("📊 Статистика", callback_data="stats|all"), InlineKeyboardButton("⏳ Активні угоди", callback_data="active_refresh")],
+        [InlineKeyboardButton("📒 Щоденник", callback_data="jrn|menu"), InlineKeyboardButton("📊 Статистика", callback_data="stats|all")],
+        [InlineKeyboardButton("⏳ Активні угоди", callback_data="active_refresh")],
         [InlineKeyboardButton("🎛 Усі налаштування", callback_data="settings|main"), InlineKeyboardButton(f"⚙️ Стратегії ({len(STRATEGIES_META)})", callback_data="cat|MAIN")],
         [InlineKeyboardButton(auto_lbl, callback_data="autoscan_tog"), InlineKeyboardButton("🗑 Скинути БД (GitHub)", callback_data="db_reset_ask")],
     ])
@@ -1196,6 +1307,7 @@ def full_backtest_keyboard(rt=None):
         [InlineKeyboardButton(f"📅 Глибина: {rt['bt_days']}д (змінити)", callback_data="settings|lab")],
         [InlineKeyboardButton("▶️ Запустити повний бектест", callback_data="fbt_run")],
         [InlineKeyboardButton(("✅ " if rt["approved_only"] else "❌ ") + f"Лише перевірені ({len(_approved_info()['items'])})", callback_data="tgl|approved_only")],
+        [InlineKeyboardButton(f"🎯 Застосувати ТОП-сегменти ({len(_approved_info()['items'])})", callback_data="apply_approved")],
         [InlineKeyboardButton("🏠 Меню", callback_data="main_menu")],
     ])
 
@@ -1291,8 +1403,9 @@ def filters_keyboard(rt=None):
         ],
         [InlineKeyboardButton((f"• ±{v}хв •" if nm == v else f"±{v}хв"), callback_data=f"set_news|{v}") for v in (5, 15, 30)],
         [
-            InlineKeyboardButton(("• 🌙 24/5 •" if sched == "24_5" else "🌙 24/5"), callback_data="set_as_sched|24_5"),
+            InlineKeyboardButton(("• 🕘 09:00–22:30 •" if sched == "day_window" else "🕘 09:00–22:30"), callback_data="set_as_sched|day_window"),
             InlineKeyboardButton(("• ☀️ Лондон+НЙ •" if sched == "active_sessions" else "☀️ Лондон+НЙ"), callback_data="set_as_sched|active_sessions"),
+            InlineKeyboardButton(("• 🌙 24/5 •" if sched == "24_5" else "🌙 24/5"), callback_data="set_as_sched|24_5"),
         ],
         [InlineKeyboardButton("⏱ Авто-скан старт після свічки:", callback_data="noop")],
         [
@@ -1522,7 +1635,7 @@ def _settings_summary_text(rt=None):
     src_lbl = "Dukascopy" if rt["bt_source"] == "dukascopy" else "Yahoo"
     cur_p = _detect_preset(rt)
     p_lbl = SETTINGS_PRESETS[cur_p]["label"] if cur_p else "🔧 Ручний"
-    sched_lbl = "Лондон + НЙ" if rt.get("autoscan_schedule") == "active_sessions" else "24/5"
+    sched_lbl = {"day_window": "09:00–22:30 (Пн–Пт)", "active_sessions": "Лондон + НЙ", "24_5": "24/5"}.get(rt.get("autoscan_schedule", "day_window"), "09:00–22:30 (Пн–Пт)")
     cd_lim = int(rt.get("loss_cooldown_limit", 2))
     cd_lbl = "вимкнено" if cd_lim == 0 else f"після {cd_lim} LOSS ({rt.get('loss_cooldown_mins', 30)} хв)"
     ai_lbl = {"on": "Увімк (чат + скріншоти)", "antitilt": "Тільки анти-тілт", "off": "Вимк"}.get(rt.get("ai_mode", "on"), "Увімк")
@@ -1606,6 +1719,9 @@ def _build_radar_screener():
                 "votes": votes,
                 "desc": sr_plan.get("setup_desc", ""),
                 "score": score,
+                "df_5m": frames.get("5m"),
+                "sr_plan": sr_plan,
+                "lp": lp,
             }
         except Exception:
             return None
@@ -1691,6 +1807,49 @@ def show_stats(chat_id, period="all"):
 def handle_message(update, context):
     chat_id, message = update.effective_chat.id, update.effective_message
     text = message.text
+    _menu_btns = {"📡 Сигнал зараз", "🤖 Автоскан ON", "🤖 Автоскан OFF", "🔥 Скринер пар", "🔍 Радар пари", "📒 Щоденник", "📊 Статистика", "🧪 Бектест", "🎛 Налаштування", "⚙️ Стратегії", "⏳ Активні угоди", "📜 Історія"}
+    if chat_id in JOURNAL_INPUT_STATE and text not in _menu_btns:
+        mode = JOURNAL_INPUT_STATE.pop(chat_id)
+        raw_num = str(text or "").strip().replace(",", ".").replace(" ", "")
+        try:
+            val = float(raw_num)
+        except Exception:
+            message.reply_text("⚠️ Введіть число (наприклад: <code>500</code> або <code>-100</code>).", parse_mode="HTML")
+            return
+        rt = _get_runtime_settings()
+        if mode == "set_dep":
+            if val <= 0:
+                message.reply_text("⚠️ Депозит має бути більшим за 0.")
+                return
+            database.save_journal_settings(chat_id, deposit_start=val, cycle_started_at=get_utc_now().replace(tzinfo=None))
+            msg_ok = f"✅ Стартовий депозит встановлено: <b>{val:.2f}</b> (новий цикл запущено)."
+        elif mode == "adj_dep":
+            database.add_journal_adjustment(chat_id, "withdraw" if val < 0 else "deposit", val, "Ручне коригування")
+            msg_ok = f"✅ Коригування балансу зафіксовано: <b>{val:+.2f}</b>."
+        elif mode == "set_goal_amt":
+            if val <= 0:
+                message.reply_text("⚠️ Ціль має бути більшою за 0.")
+                return
+            database.save_journal_settings(chat_id, goal_amount=val, goal_pct=0.0)
+            msg_ok = f"🎯 Ціль по балансу встановлено: <b>{val:.2f}</b>."
+        elif mode == "set_goal_pct":
+            if val <= 0:
+                message.reply_text("⚠️ Відсоток цілі має бути більшим за 0.")
+                return
+            database.save_journal_settings(chat_id, goal_pct=val, goal_amount=0.0)
+            msg_ok = f"🎯 Ціль по прибутку встановлено: <b>+{val:.1f}%</b>."
+        else:
+            msg_ok = "✅ Збережено."
+        s = database.get_journal_settings(chat_id)
+        tr = database.get_journal_trades(chat_id)
+        ad = database.get_journal_adjustments(chat_id)
+        info = journal_manager.compute_deposit_and_goal(tr, s, ad, tz_name=rt["timezone"])
+        message.reply_text(msg_ok + "\n\n" + journal_manager.format_deposit_goal_report(info), parse_mode="HTML", reply_markup=journal_deposit_keyboard())
+        return
+    if text == "📒 Щоденник":
+        txt, jset = _journal_overview_text(chat_id)
+        message.reply_text(txt, parse_mode="HTML", reply_markup=journal_menu_keyboard(jset))
+        return
     if text == "📡 Сигнал зараз":
         message.reply_text("📡 <b>Ручний аналіз сигналів</b>", parse_mode="HTML", reply_markup=scan_keyboard())
     elif text in ("🤖 Автоскан ON", "🤖 Автоскан OFF"):
@@ -1713,6 +1872,13 @@ def handle_message(update, context):
                 rows.append([InlineKeyboardButton("🔄 Оновити скринер", callback_data="check_screener")])
                 rows.append([InlineKeyboardButton("⬅️ До пар", callback_data="check_menu"), InlineKeyboardButton("🏠 Меню", callback_data="main_menu")])
                 bot.edit_message_text(chat_id=chat_id, message_id=sent.message_id, text=scr_text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows))
+                if scr_items:
+                    _top = scr_items[0]
+                    _send_signal_chart_async(
+                        chat_id, _top["pair"], _top.get("df_5m"), direction=_top.get("dir"),
+                        entry_price=_top.get("lp"), sr_plan=_top.get("sr_plan"), tf_label="5M",
+                        subtitle=f"Топ Скринера ({_top.get('readiness', '')})", reply_to_message_id=sent.message_id,
+                    )
             except Exception as e:
                 logger.exception("Помилка Скринера")
                 try:
@@ -1772,6 +1938,48 @@ def _extract_pair_from_text(text: str | None) -> str | None:
         if pair in up or compact in up.replace("/", ""):
             return pair
     return None
+
+
+def handle_document(update, context):
+    chat_id, message = update.effective_chat.id, update.effective_message
+    doc = getattr(message, "document", None)
+    if not doc:
+        return
+    fname = str(getattr(doc, "file_name", "") or "")
+    if not fname.lower().endswith(".xlsx"):
+        message.reply_text("📄 Для щоденника трейдера надішліть файл виписки брокера у форматі <b>.xlsx</b>.", parse_mode="HTML")
+        return
+    sent = message.reply_text("📒 Читаю виписку <b>.xlsx</b>, звіряю угоди та рахую статистику…", parse_mode="HTML")
+    def _process_xlsx():
+        try:
+            raw = bytes(doc.get_file().download_as_bytearray())
+            parsed = journal_manager.parse_broker_xlsx(raw)
+            if not parsed:
+                bot.edit_message_text(chat_id=chat_id, message_id=sent.message_id, text="⚠️ У файлі не знайдено угод.")
+                return
+            session_id = f"sess_{int(time.time())}"
+            new_trades, dupes = database.upsert_journal_trades(chat_id, parsed, session_id)
+            rt = _get_runtime_settings()
+            jset = database.get_journal_settings(chat_id)
+            all_trades = database.get_journal_trades(chat_id)
+            adjs = database.get_journal_adjustments(chat_id)
+            info = journal_manager.compute_deposit_and_goal(all_trades, jset, adjs, session_trades=new_trades, tz_name=rt["timezone"])
+            err = journal_manager.analyze_errors(new_trades if new_trades else all_trades)
+            ai_note = journal_manager.build_ai_journal_commentary(ai_advisor_instance, info, err)
+            summary = journal_manager.format_session_summary(info, len(new_trades), dupes, ai_note=ai_note)
+            bot.edit_message_text(chat_id=chat_id, message_id=sent.message_id, text=summary, parse_mode="HTML", reply_markup=journal_menu_keyboard(jset))
+            chart_trades = info["today_trades"] or info["cycle_trades"] or all_trades
+            chart_title = "Сьогодні" if info["today_trades"] else "Поточний цикл"
+            buf = chart_generator.render_journal_chart(chart_trades, title=f"Щоденник · {chart_title}", deposit_start=info["deposit_start"] if info["deposit_start"] > 0 else None, currency=info["currency"])
+            if buf:
+                bot.send_photo(chat_id=chat_id, photo=buf, caption=f"📈 Крива балансу ({chart_title})")
+        except Exception as e:
+            logger.exception("Помилка обробки .xlsx щоденника")
+            try:
+                bot.edit_message_text(chat_id=chat_id, message_id=sent.message_id, text=f"❌ Помилка обробки .xlsx: {html.escape(str(e)[:180])}", parse_mode="HTML")
+            except Exception:
+                pass
+    threading.Thread(target=_process_xlsx, daemon=True).start()
 
 
 def handle_photo(update, context):
@@ -1990,6 +2198,62 @@ def handle_callback(update, context):
 
     query.answer()
 
+    if data.startswith("jrn|"):
+        j_act = data.split("|", 1)[1]
+        rt = _get_runtime_settings()
+        jset = database.get_journal_settings(chat_id)
+        all_trades = database.get_journal_trades(chat_id)
+        adjs = database.get_journal_adjustments(chat_id)
+        info = journal_manager.compute_deposit_and_goal(all_trades, jset, adjs, tz_name=rt["timezone"])
+        if j_act == "menu":
+            txt, jset = _journal_overview_text(chat_id)
+            _safe_edit(query, txt, parse_mode="HTML", reply_markup=journal_menu_keyboard(jset))
+        elif j_act in ("day", "cycle"):
+            txt = journal_manager.format_period_summary(info, mode=j_act)
+            _safe_edit(query, txt, parse_mode="HTML", reply_markup=journal_menu_keyboard(jset))
+            tr = info["today_trades"] if j_act == "day" else info["cycle_trades"]
+            ttl = "Сьогодні" if j_act == "day" else "Весь цикл"
+            buf = chart_generator.render_journal_chart(tr, title=f"Щоденник · {ttl}", deposit_start=info["deposit_start"] if info["deposit_start"] > 0 else None, currency=info["currency"])
+            if buf:
+                bot.send_photo(chat_id=chat_id, photo=buf, caption=f"📈 Графік: {ttl}")
+        elif j_act == "errors":
+            err = journal_manager.analyze_errors(info["cycle_trades"] or all_trades)
+            _safe_edit(query, journal_manager.format_error_report(err, currency=info["currency"]), parse_mode="HTML", reply_markup=journal_menu_keyboard(jset))
+            h_buf = chart_generator.render_journal_hourly_chart(err.get("hourly_stats") or [], title="Щоденник · Прибутковість по годинах", currency=info["currency"])
+            if h_buf:
+                bot.send_photo(chat_id=chat_id, photo=h_buf, caption="📊 Карта годин: PnL і WinRate%")
+        elif j_act == "dep_menu":
+            _safe_edit(query, journal_manager.format_deposit_goal_report(info), parse_mode="HTML", reply_markup=journal_deposit_keyboard())
+        elif j_act == "set_dep":
+            JOURNAL_INPUT_STATE[chat_id] = "set_dep"
+            bot.send_message(chat_id=chat_id, text="💵 Надішліть у чат ваш поточний стартовий депозит (наприклад: <code>500</code>):", parse_mode="HTML")
+        elif j_act == "adj_dep":
+            JOURNAL_INPUT_STATE[chat_id] = "adj_dep"
+            bot.send_message(chat_id=chat_id, text="➖ Надішліть суму виводу з мінусом (напр. <code>-150</code>) або поповнення з плюсом (напр. <code>+100</code>):", parse_mode="HTML")
+        elif j_act == "set_goal_amt":
+            JOURNAL_INPUT_STATE[chat_id] = "set_goal_amt"
+            bot.send_message(chat_id=chat_id, text="🎯 Надішліть цільовий баланс у валюті (наприклад: <code>1000</code>):", parse_mode="HTML")
+        elif j_act == "set_goal_pct":
+            JOURNAL_INPUT_STATE[chat_id] = "set_goal_pct"
+            bot.send_message(chat_id=chat_id, text="🎯 Надішліть ціль по прибутку у % (наприклад: <code>50</code> для +50%):", parse_mode="HTML")
+        elif j_act == "reset_cycle":
+            new_bal = max(info["current_balance"], 0.0)
+            database.save_journal_settings(chat_id, deposit_start=new_bal, cycle_started_at=get_utc_now().replace(tzinfo=None))
+            jset = database.get_journal_settings(chat_id)
+            info = journal_manager.compute_deposit_and_goal(all_trades, jset, adjs, tz_name=rt["timezone"])
+            _safe_edit(query, f"🔄 <b>Цикл обнулено!</b> Новий старт: <b>{new_bal:.2f} {html.escape(info['currency'])}</b>.\n\n" + journal_manager.format_deposit_goal_report(info), parse_mode="HTML", reply_markup=journal_deposit_keyboard())
+        elif j_act == "rem_tog":
+            new_rem = not bool(jset.get("reminder_enabled", True))
+            database.save_journal_settings(chat_id, reminder_enabled=new_rem)
+            txt, jset = _journal_overview_text(chat_id)
+            _safe_edit(query, txt, parse_mode="HTML", reply_markup=journal_menu_keyboard(jset))
+        elif j_act == "export_csv":
+            if not all_trades:
+                bot.send_message(chat_id=chat_id, text="📒 У щоденнику поки немає угод для експорту.")
+            else:
+                csv_buf = journal_manager.export_journal_csv(all_trades)
+                bot.send_document(chat_id=chat_id, document=csv_buf, caption=f"📥 Експорт щоденника ({len(all_trades)} угод)")
+        return
     if action == "main_menu":
         _safe_edit(query, "🏠 <b>Головне інлайн-меню</b>\nПовне керування ботом через Telegram:", parse_mode="HTML", reply_markup=inline_main_keyboard(chat_id))
     elif action == "autoscan_tog":
@@ -2057,7 +2321,21 @@ def handle_callback(update, context):
     elif action == "check_go" and len(parts) == 2 and parts[1] in PAIRS_MAP:
         pair, msg_id = parts[1], query.message.message_id
         _safe_edit(query, f"🔍 Завантажую Радар та S/R для <b>{html.escape(pair)}</b>…", parse_mode="HTML")
-        threading.Thread(target=lambda: bot.edit_message_text(chat_id=chat_id, message_id=msg_id, text=_build_pair_radar(pair), parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Оновити", callback_data=f"check_go|{pair}"), InlineKeyboardButton(f"📡 Сигнал ({pair})", callback_data=f"scan|pair|{pair}")], [InlineKeyboardButton("🤖 Поясни просто", callback_data=f"radar_ai|{pair}"), InlineKeyboardButton(f"🎯 Стратегії {pair}", callback_data=f"pair|{pair}")], [InlineKeyboardButton("⬅️ Інша пара", callback_data="check_menu")]])), daemon=True).start()
+        def _run_radar_with_chart():
+            txt = _build_pair_radar(pair)
+            bot.edit_message_text(chat_id=chat_id, message_id=msg_id, text=txt, parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Оновити", callback_data=f"check_go|{pair}"), InlineKeyboardButton(f"📡 Сигнал ({pair})", callback_data=f"scan|pair|{pair}")], [InlineKeyboardButton("🤖 Поясни просто", callback_data=f"radar_ai|{pair}"), InlineKeyboardButton(f"🎯 Стратегії {pair}", callback_data=f"pair|{pair}")], [InlineKeyboardButton("⬅️ Інша пара", callback_data="check_menu")]]))
+            try:
+                ticker = PAIRS_MAP.get(pair)
+                if ticker:
+                    yahoo = normalize_yahoo_ticker(ticker, pair)
+                    df_5m = fetch_5m(ticker, yahoo)
+                    frames = build_mtf_frames(ticker, yahoo, df_5m, include_all_tfs=False) if (df_5m is not None and not df_5m.empty) else {}
+                    lp = get_live_price(ticker)
+                    sr_p = sr_levels.analyze_pair_sr(pair, frames.get("5m"), frames.get("15m"), frames.get("60m"), live_price=lp) if frames else None
+                    _send_signal_chart_async(chat_id, pair, frames.get("5m"), direction=(sr_p or {}).get("recommended_direction"), entry_price=lp, sr_plan=sr_p, tf_label="5M", subtitle="Радар пари", reply_to_message_id=msg_id)
+            except Exception:
+                pass
+        threading.Thread(target=_run_radar_with_chart, daemon=True).start()
     elif action == "scan":
         sub = parts[1] if len(parts) > 1 else "menu"
         if sub in ("menu", "pairs_menu"):
@@ -2192,7 +2470,7 @@ def handle_callback(update, context):
             database.set_bot_setting("confluence_threshold", f"{p_cfg['confluence_threshold']:.1f}")
             rt = _get_runtime_settings()
             _safe_edit(query, _settings_summary_text(rt), parse_mode="HTML", reply_markup=settings_menu_keyboard(rt))
-        elif action == "set_as_sched" and len(parts) == 2 and parts[1] in ("24_5", "active_sessions"):
+        elif action == "set_as_sched" and len(parts) == 2 and parts[1] in ("day_window", "24_5", "active_sessions"):
             database.set_bot_setting("autoscan_schedule", parts[1])
             _safe_edit(query, "🌐 <b>Сесії, Графік і Пауза</b> оновлено:", parse_mode="HTML", reply_markup=filters_keyboard())
         elif action == "set_as_off" and len(parts) == 2 and parts[1] in ("1", "3", "5"):
@@ -2218,6 +2496,27 @@ def handle_callback(update, context):
         elif action == "fbt_delay" and len(parts) == 2 and parts[1] in BT_DELAYS:
             database.set_bot_setting("bt_delay", parts[1])
             _safe_edit(query, _full_backtest_text(), parse_mode="HTML", reply_markup=full_backtest_keyboard())
+        elif action == "apply_approved":
+            app = _approved_info()
+            items = app["items"]
+            if not items:
+                _safe_edit(query, "⚠️ Список схвалених сегментів порожній. Спочатку запустіть <b>Повний бектест</b>.", parse_mode="HTML", reply_markup=full_backtest_keyboard())
+                return
+            def _apply_worker():
+                try:
+                    for p_name in PAIRS_MAP:
+                        for skey in STRATEGIES_META:
+                            database.set_pair_strategy_status(p_name, skey, (p_name, skey) in items)
+                    database.set_bot_setting("approved_only", "1")
+                    _safe_edit(
+                        query,
+                        f"🎯 <b>ТОП-сегменти застосовано!</b>\nУвімкнено рівно <b>{len(items)}</b> перевірених зв'язок пара×стратегія та активовано фільтр «Лише перевірені».",
+                        parse_mode="HTML",
+                        reply_markup=full_backtest_keyboard(),
+                    )
+                except Exception as e:
+                    _safe_edit(query, f"❌ Помилка застосування: {html.escape(str(e)[:120])}", parse_mode="HTML", reply_markup=full_backtest_keyboard())
+            threading.Thread(target=_apply_worker, daemon=True).start()
         elif action == "fbt_run":
             _run_full_backtest_async(query.message.chat_id)
         elif action == "set_queue" and len(parts) == 2 and parts[1] in ("0", "5", "15"):
@@ -2394,6 +2693,69 @@ def start_daily_report_loop():
     threading.Thread(target=loop, daemon=True).start()
 
 
+def start_journal_reminder_loop():
+    def _loop():
+        while True:
+            try:
+                rt = _get_runtime_settings()
+                tz = ZoneInfo(rt.get("timezone") or "Europe/Kyiv")
+                now_loc = datetime.now(tz)
+                today_s = now_loc.strftime("%Y-%m-%d")
+                for row in database.get_journal_reminder_users():
+                    uid = row.get("user_id")
+                    rh = int(row.get("reminder_hour") or 21)
+                    rm = int(row.get("reminder_minute") or 0)
+                    if (now_loc.hour, now_loc.minute) >= (rh, rm) and row.get("last_reminder_date") != today_s:
+                        try:
+                            bot.send_message(
+                                chat_id=uid,
+                                text="📒 <b>Вечірнє нагадування щоденника</b>\nЗавантажте сьогоднішній файл <b>.xlsx</b> від брокера, щоб зафіксувати сесію та оновити графік.",
+                                parse_mode="HTML",
+                            )
+                            database.save_journal_settings(uid, last_reminder_date=today_s)
+                        except Exception:
+                            pass
+                # Sunday 20:00 weekly strategy ranking
+                if now_loc.weekday() == 6 and now_loc.hour >= 20:
+                    last_wk = database.get_all_bot_settings().get("last_weekly_report_date")
+                    if last_wk != today_s:
+                        since_7d = (utc_datetime(get_utc_now()) - timedelta(days=7)).replace(tzinfo=None)
+                        for cid in list(AUTO_SCAN_CHATS):
+                            try:
+                                rows_7d = database.get_chat_signals(cid, since=since_7d)
+                                by_st = {}
+                                for r in rows_7d:
+                                    res = str(r.get("result") or "").upper()
+                                    st = r.get("strategy")
+                                    if st and res in ("WIN", "LOSS"):
+                                        by_st.setdefault(st, [0, 0])
+                                        by_st[st][1] += 1
+                                        if res == "WIN":
+                                            by_st[st][0] += 1
+                                ranked = [(st, w, n, w / n * 100.0) for st, (w, n) in by_st.items() if n >= 3]
+                                if ranked:
+                                    ranked.sort(key=lambda x: (x[3], x[2]), reverse=True)
+                                    top5 = ranked[:5]
+                                    bot3 = [x for x in reversed(ranked[-3:]) if x[3] < 55.0]
+                                    w_lines = ["🏆 <b>Тижневий рейтинг стратегій (живі сигнали)</b>", ""]
+                                    w_lines.append("<b>ТОП-5 тижня:</b>")
+                                    for st, w, n, wr in top5:
+                                        w_lines.append(f"• {html.escape(st)}: <b>{wr:.1f}%</b> ({w}/{n})")
+                                    if bot3:
+                                        w_lines.append("")
+                                        w_lines.append("<b>Аутсайдери (&lt;55%):</b>")
+                                        for st, w, n, wr in bot3:
+                                            w_lines.append(f"• {html.escape(st)}: <b>{wr:.1f}%</b> ({w}/{n})")
+                                    bot.send_message(chat_id=cid, text="\n".join(w_lines), parse_mode="HTML")
+                            except Exception:
+                                pass
+                        database.set_bot_setting("last_weekly_report_date", today_s)
+            except Exception:
+                pass
+            time.sleep(300)
+    threading.Thread(target=_loop, daemon=True).start()
+
+
 def main():
     global bot
     token = os.environ.get("TELEGRAM_TOKEN")
@@ -2411,6 +2773,7 @@ def main():
     start_background_checker()
     start_auto_scanner_loop()
     start_daily_report_loop()
+    start_journal_reminder_loop()
     bot.delete_webhook(drop_pending_updates=True)
     updater = Updater(token=token, use_context=True)
     updater.dispatcher.add_handler(TypeHandler(Update, access_gate), group=-1)
@@ -2423,6 +2786,7 @@ def main():
     updater.dispatcher.add_handler(CommandHandler("export", handle_export_command))
     updater.dispatcher.add_handler(MessageHandler(Filters.text & ~Filters.command, handle_message))
     updater.dispatcher.add_handler(MessageHandler(Filters.photo, handle_photo))
+    updater.dispatcher.add_handler(MessageHandler(Filters.document, handle_document))
     updater.dispatcher.add_handler(CallbackQueryHandler(handle_callback))
     try:
         updater.start_polling()
