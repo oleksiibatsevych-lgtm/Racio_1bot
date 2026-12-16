@@ -12,6 +12,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -2198,8 +2199,8 @@ def handle_callback(update, context):
 
     query.answer()
 
-    if data.startswith("jrn|"):
-        j_act = data.split("|", 1)[1]
+    if action == "jrn" and len(parts) >= 2:
+        j_act = parts[1]
         rt = _get_runtime_settings()
         jset = database.get_journal_settings(chat_id)
         all_trades = database.get_journal_trades(chat_id)
