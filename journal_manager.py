@@ -532,3 +532,98 @@ def export_journal_csv(trades: list[dict]) -> io.BytesIO:
     raw.name = "racio_journal_export.csv"
     raw.seek(0)
     return raw
+
+
+def calculate_ramp_plan(start_balance: float, target_balance: float, days: int) -> dict:
+    """
+    Build a compound deposit ramp-up plan with a smooth linear daily % taper
+    (p_start -> p_end) such that:
+      - ending balance is approximately target_balance
+      - every next day produces strictly more absolute profit than the previous day.
+    """
+    start = float(start_balance)
+    target = float(target_balance)
+    n = int(days)
+    if start <= 0 or target <= start or n < 1:
+        raise ValueError("Потрібно: старт > 0, ціль > старту, днів >= 1.")
+    n = min(n, 60)
+
+    def _simulate(p_start: float, alpha: float):
+        bal = start
+        rows = []
+        p_end = p_start * alpha
+        for d in range(1, n + 1):
+            frac = ((d - 1) / (n - 1)) if n > 1 else 0.0
+            pct = p_start + (p_end - p_start) * frac
+            profit = bal * pct
+            end_bal = bal + profit
+            rows.append({
+                "day": d,
+                "start": bal,
+                "profit": profit,
+                "end": end_bal,
+                "pct": pct * 100.0,
+            })
+            bal = end_bal
+        return bal, rows
+
+    def _is_strictly_increasing_profit(rows: list[dict]) -> bool:
+        for i in range(1, len(rows)):
+            if rows[i]["profit"] <= rows[i - 1]["profit"]:
+                return False
+        return True
+
+    def _solve_for_alpha(alpha: float):
+        lo, hi = 0.0001, 2.0
+        for _ in range(60):
+            mid = (lo + hi) / 2.0
+            end_b, _ = _simulate(mid, alpha)
+            if end_b < target:
+                lo = mid
+            else:
+                hi = mid
+        p_s = (lo + hi) / 2.0
+        end_b, rows = _simulate(p_s, alpha)
+        return p_s, end_b, rows
+
+    # Try smooth taper starting from 0.39 (like 32% -> 12.5%) and gently raise alpha
+    # if needed to guarantee strictly increasing daily absolute profit.
+    chosen = None
+    for alpha in (0.39, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.0):
+        p_s, end_b, rows = _solve_for_alpha(alpha)
+        if _is_strictly_increasing_profit(rows):
+            chosen = (p_s, p_s * alpha, end_b, rows)
+            break
+    if chosen is None:
+        p_s, end_b, rows = _solve_for_alpha(1.0)
+        chosen = (p_s, p_s, end_b, rows)
+
+    p_start, p_end, final_bal, rows = chosen
+    return {
+        "start": start,
+        "target": target,
+        "end": final_bal,
+        "days": n,
+        "p_start_pct": p_start * 100.0,
+        "p_end_pct": p_end * 100.0,
+        "rows": rows,
+    }
+
+
+def _fmt_num(val: float) -> str:
+    if abs(val) >= 1000:
+        return f"{round(val):,}".replace(",", " ")
+    if abs(val) >= 100:
+        return f"{val:.0f}"
+    return f"{val:.2f}"
+
+
+def format_ramp_plan_text(plan: dict, currency: str = "") -> str:
+    cur = f" {html.escape(currency)}" if currency else ""
+    lines = [
+        f"🚀 <b>ПЛАН РОЗГОНУ • {plan['days']} ДНІВ</b>",
+        f"{_fmt_num(plan['start'])}{cur} → ~{_fmt_num(plan['end'])}{cur} | "
+        f"Плавний спад <b>{plan['p_start_pct']:.1f}% → {plan['p_end_pct']:.1f}%</b>",
+        "<i>Кожен наступний день дає більший абсолютний профіт, при меншому % ризику.</i>",
+    ]
+    return "\n".join(lines)

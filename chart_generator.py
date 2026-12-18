@@ -300,3 +300,134 @@ def render_journal_hourly_chart(
     except Exception as e:
         logger.warning(f"render_journal_hourly_chart error: {e}")
         return None
+
+
+def _fmt_ramp_val(val: float) -> str:
+    if abs(val) >= 1000:
+        return f"{round(val):,}".replace(",", " ")
+    if abs(val) >= 100:
+        return f"{val:.0f}"
+    return f"{val:.2f}"
+
+
+def render_ramp_plan_png(plan: dict, currency: str = "") -> Optional[io.BytesIO]:
+    """Render a dark-themed rounded-row deposit ramp-up table PNG."""
+    rows = plan.get("rows") or []
+    if not rows:
+        return None
+    try:
+        from matplotlib.patches import FancyBboxPatch
+
+        n = len(rows)
+        fig_w = 5.4
+        row_h = 0.44
+        header_h = 1.35
+        footer_h = 0.25
+        fig_h = max(3.6, header_h + (n + 1) * row_h + footer_h)
+
+        fig = Figure(figsize=(fig_w, fig_h), dpi=170, facecolor="#0B0F14")
+        FigureCanvas(fig)
+        ax = fig.add_axes([0, 0, 1, 1], facecolor="#0B0F14")
+        ax.set_xlim(0, fig_w)
+        ax.set_ylim(0, fig_h)
+        ax.axis("off")
+
+        cur = f" {currency}" if currency else ""
+        # Title & subtitle
+        title_y = fig_h - 0.48
+        sub_y = fig_h - 0.84
+        ax.text(
+            fig_w / 2, title_y,
+            f"ПЛАН РОЗГОНУ • {plan['days']} ДНІВ",
+            color="#F0F6FC", fontsize=14, fontweight="bold", ha="center", va="center",
+        )
+        done_set = {int(x) for x in (plan.get("done_days") or [])}
+        done_str = f"  |  Виконано: {len(done_set)}/{plan['days']}" if done_set else ""
+        ax.text(
+            fig_w / 2, sub_y,
+            f"{_fmt_ramp_val(plan['start'])}{cur} → ~{_fmt_ramp_val(plan['end'])}{cur}  |  "
+            f"Спад {plan['p_start_pct']:.1f}% → {plan['p_end_pct']:.1f}%{done_str}",
+            color="#8B949E", fontsize=8.1, ha="center", va="center",
+        )
+
+        # Card outer container
+        pad_x = 0.22
+        card_w = fig_w - 2 * pad_x
+        card_top = fig_h - header_h + 0.12
+        card_h = (n + 1) * row_h + 0.08
+        card_bot = card_top - card_h
+
+        outer = FancyBboxPatch(
+            (pad_x, card_bot), card_w, card_h,
+            boxstyle="round,pad=0.02,rounding_size=0.14",
+            facecolor="#11161D", edgecolor="#2A3441", linewidth=1.0, zorder=1,
+        )
+        ax.add_patch(outer)
+
+        # Column centers
+        cols_x = [
+            pad_x + card_w * 0.08,   # №
+            pad_x + card_w * 0.26,   # Старт
+            pad_x + card_w * 0.47,   # Профіт
+            pad_x + card_w * 0.69,   # Кінець
+            pad_x + card_w * 0.89,   # %
+        ]
+
+        # Header row
+        hdr_y = card_top - row_h * 0.55
+        hdr_bg = FancyBboxPatch(
+            (pad_x + 0.02, card_top - row_h - 0.02), card_w - 0.04, row_h,
+            boxstyle="round,pad=0.0,rounding_size=0.12",
+            facecolor="#19212C", edgecolor="none", zorder=2,
+        )
+        ax.add_patch(hdr_bg)
+        for cx, lbl, col in zip(
+            cols_x,
+            ["№", "Старт", "Профіт", "Кінець", "%"],
+            ["#C9D1D9", "#C9D1D9", "#3FB950", "#F0F6FC", "#58A6FF"],
+        ):
+            ax.text(cx, hdr_y, lbl, color=col, fontsize=8.8, fontweight="bold", ha="center", va="center", zorder=3)
+
+        # Data rows
+        for idx, r in enumerate(rows):
+            ry_top = card_top - (idx + 1) * row_h - 0.02
+            ry_mid = ry_top - row_h * 0.5
+            is_done = int(r["day"]) in done_set
+            is_last_two = idx >= n - 2
+            if is_done:
+                bg_col = "#112A1C"
+                edge_col = "#2EA043"
+                lw = 0.95
+            else:
+                bg_col = "#131922" if idx % 2 == 0 else "#0F141B"
+                edge_col = "#388BFD" if is_last_two else "#1F2630"
+                lw = 0.9 if is_last_two else 0.55
+
+            patch = FancyBboxPatch(
+                (pad_x + 0.05, ry_top - row_h + 0.05), card_w - 0.10, row_h - 0.07,
+                boxstyle="round,pad=0.0,rounding_size=0.06",
+                facecolor=bg_col, edgecolor=edge_col, linewidth=lw, zorder=2,
+            )
+            ax.add_patch(patch)
+
+            day_lbl = f"✓ {r['day']}" if is_done else str(r["day"])
+            day_col = "#3FB950" if is_done else "#8B949E"
+            pct_col = "#3FB950" if is_done else "#58A6FF"
+            vals = [
+                (day_lbl, day_col, "bold" if is_done else "normal"),
+                (_fmt_ramp_val(r["start"]), "#C9D1D9" if is_done else "#E6EDF3", "normal"),
+                (f"+{_fmt_ramp_val(r['profit'])}", "#3FB950", "bold"),
+                (_fmt_ramp_val(r["end"]), "#E6EDF3" if is_done else "#FFFFFF", "bold"),
+                (f"{r['pct']:.1f}%", pct_col, "bold"),
+            ]
+            for cx, (txt, col, wt) in zip(cols_x, vals):
+                ax.text(cx, ry_mid + 0.015, txt, color=col, fontsize=8.6, fontweight=wt, ha="center", va="center", zorder=3)
+
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", facecolor="#0B0F14", dpi=170)
+        buf.seek(0)
+        buf.name = f"ramp_plan_{plan['days']}d.png"
+        return buf
+    except Exception as e:
+        logger.warning(f"render_ramp_plan_png error: {e}")
+        return None

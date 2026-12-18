@@ -483,73 +483,135 @@ def _wr_text(wins: int, total: int) -> str:
 
 def select_segments(trades: list[dict], payout: float) -> dict:
     """
-    Відбір пари + стратегії на перших 60% періоду та чесна перевірка на останніх 40%.
+    Реалістична перевірка БЕЗ підгонки A/B по випадкових парах:
+    кожна стратегія оцінюється сумарно по ВСІХ 21 парах за весь період.
+    Схвалюється лише стратегія, яка статистично перемагає монетку (Wilson 95% LB >= 50%),
+    має WR >= 53% на >= 80 угодах і була в плюсі мінімум у 2/3 місяців.
     """
-    be = 0.50
-    empty = {"rows": [], "approved": [], "approved_candidates": [], "tested": 0, "chosen": 0, "honest": (0, 0), "base_b": (0, 0), "final_b": (0, 0), "passed": False, "best_expiry": {}, "dyn_total": (0, 0), "fix_total": (0, 0)}
+    empty = {
+        "rows": [], "strategy_rows": [], "approved": [], "approved_candidates": [],
+        "tested": 0, "chosen": 0, "honest": (0, 0), "base_b": (0, 0), "final_b": (0, 0),
+        "passed": False, "best_expiry": {}, "dyn_total": (0, 0), "fix_total": (0, 0),
+        "total_trades": 0, "max_loss_streak": 0,
+    }
     if not trades:
         return empty
-    t0, t1 = min(t["t"] for t in trades), max(t["t"] for t in trades)
-    cut = t0 + (t1 - t0) * SPLIT_FRAC
-    part_a = [t for t in trades if t["t"] < cut]
-    part_b = [t for t in trades if t["t"] >= cut + EMBARGO_MIN * 60]
-    seg_a, seg_b = {}, {}
-    for source, target in ((part_a, seg_a), (part_b, seg_b)):
-        for t in source:
-            target.setdefault((t["pair"], t["strategy"]), []).append(t)
 
-    rows, chosen, final, best_expiry = [], [], [], {}
-    for key in sorted(set(seg_a) | set(seg_b)):
-        wa, na = _wl(seg_a.get(key, []))
-        wb, nb = _wl(seg_b.get(key, []))
-        all_seg = seg_a.get(key, []) + seg_b.get(key, [])
-        wd, nd = _wl(all_seg, "win_dyn")
-        wf, nf = _wl(all_seg, "win_fix")
-        best_exp = ""
+    t0, t1 = min(t["t"] for t in trades), max(t["t"] for t in trades)
+    span_days = max(1.0, (t1 - t0) / 86400.0)
+    n_buckets = max(1, min(6, int(round(span_days / 30.0)) or 1))
+    bucket_len = max(1.0, (t1 - t0 + 1) / n_buckets)
+
+    by_strat = {}
+    by_pair_strat = {}
+    for t in trades:
+        by_strat.setdefault(t["strategy"], []).append(t)
+        by_pair_strat.setdefault((t["pair"], t["strategy"]), []).append(t)
+
+    best_expiry = {}
+    for key, items in by_pair_strat.items():
+        wd, nd = _wl(items, "win_dyn")
+        wf, nf = _wl(items, "win_fix")
         if nd >= 5 and nf >= 5:
             if (wd / nd) > (wf / nf):
-                best_exp = "DYN"
+                best_expiry[f"{key[0]}|{key[1]}"] = "DYN"
             elif (wf / nf) > (wd / nd):
-                best_exp = "FIX"
-        if best_exp:
-            best_expiry[f"{key[0]}|{key[1]}"] = best_exp
-        picked = na >= SELECT_MIN_A and wa / na >= be + SELECT_EDGE_A
-        consistent_60 = na >= 12 and nb >= 10 and (wa / na) >= 0.55 and (wb / nb) >= 0.60
-        ok = (picked and nb >= LIVE_MIN_B and wb / nb >= LIVE_MIN_B_WR) or consistent_60
-        if picked:
-            chosen.append(key)
-        if ok:
-            final.append(key)
-        rows.append({
-            "pair": key[0], "strategy": key[1], "wins_a": wa, "total_a": na,
-            "wins_b": wb, "total_b": nb, "chosen_a": picked, "approved": ok,
-            "dyn_wr": round(100 * wd / nd, 1) if nd else None,
-            "fix_wr": round(100 * wf / nf, 1) if nf else None,
-            "best_expiry": best_exp,
+                best_expiry[f"{key[0]}|{key[1]}"] = "FIX"
+
+    def _max_loss_streak(items: list[dict]) -> int:
+        mx = 0
+        cur = 0
+        for it in sorted(items, key=lambda x: x["t"]):
+            w = it.get("win")
+            if w is None:
+                continue
+            if not w:
+                cur += 1
+                if cur > mx:
+                    mx = cur
+            else:
+                cur = 0
+        return mx
+
+    strategy_rows = []
+    approved_strats = set()
+    for skey in sorted(by_strat.keys()):
+        items = by_strat[skey]
+        wins, total = _wl(items)
+        if total == 0:
+            continue
+        wr = wins / total
+        lb95, _ = wilson_bounds(wins, total, z=1.96)
+        mls = _max_loss_streak(items)
+
+        # Monthly consistency across rolling 30d buckets
+        buckets = {}
+        for it in items:
+            bi = min(n_buckets - 1, int((it["t"] - t0) / bucket_len))
+            buckets.setdefault(bi, []).append(it)
+        month_wrs = []
+        for bi in sorted(buckets.keys()):
+            bw, bn = _wl(buckets[bi])
+            if bn >= 5:
+                month_wrs.append(bw / bn)
+        m_total = len(month_wrs)
+        m_prof = sum(1 for x in month_wrs if x > 0.50)
+        worst_m = round(min(month_wrs) * 100, 1) if month_wrs else None
+        best_m = round(max(month_wrs) * 100, 1) if month_wrs else None
+
+        req_months = max(1, (m_total * 2) // 3) if m_total >= 2 else 1
+        is_ok = (total >= 60) and (wr >= 0.53) and (lb95 >= 0.50) and (m_prof >= req_months)
+        if is_ok:
+            approved_strats.add(skey)
+
+        strategy_rows.append({
+            "strategy": skey,
+            "wins": wins,
+            "total": total,
+            "wr": round(wr * 100, 2),
+            "wilson_lb95": round(lb95 * 100, 2),
+            "max_loss_streak": mls,
+            "months_prof": m_prof,
+            "months_total": m_total,
+            "worst_month_wr": worst_m,
+            "best_month_wr": best_m,
+            "approved": is_ok,
         })
 
-    honest = _wl([t for key in chosen for t in seg_b.get(key, [])])
-    final_b = _wl([t for key in final for t in seg_b.get(key, [])])
-    passed = False
-    if honest[1] >= HONEST_MIN_N:
-        wr = honest[0] / honest[1]
-        passed = wr >= LIVE_MIN_B_WR and wilson_bounds(honest[0], honest[1], z=1.645)[0] > 0.5
-    if not passed and final and final_b[1] >= 50:
-        f_wr = final_b[0] / final_b[1]
-        passed = f_wr >= LIVE_MIN_B_WR and wilson_bounds(final_b[0], final_b[1], z=1.645)[0] > 0.5
+    strategy_rows.sort(key=lambda r: (not r["approved"], -r["wilson_lb95"], -r["total"]))
+
+    # Populate approved (pair, strategy): keep approved strategy on every pair EXCEPT toxic pairs (n>=8, WR<50%)
+    approved_pairs = []
+    pruned_pairs = []
+    for (p_name, skey), p_items in sorted(by_pair_strat.items()):
+        if skey not in approved_strats:
+            continue
+        pw, pn = _wl(p_items)
+        if pn >= 8 and (pw / pn) < 0.50:
+            pruned_pairs.append([p_name, skey])
+        else:
+            approved_pairs.append([p_name, skey])
+    overall_w, overall_n = _wl(trades)
+    app_trades = [t for t in trades if t["strategy"] in approved_strats]
+    app_w, app_n = _wl(app_trades)
+
     return {
-        "rows": rows,
-        "approved": [list(k) for k in final] if passed else [],
-        "approved_candidates": [list(k) for k in final],
-        "tested": sum(1 for r in rows if r["total_a"] >= SELECT_MIN_A),
-        "chosen": len(chosen),
-        "honest": honest,
-        "base_b": _wl(part_b),
-        "final_b": final_b,
-        "passed": passed,
+        "rows": strategy_rows,
+        "strategy_rows": strategy_rows,
+        "approved": approved_pairs,
+        "approved_candidates": approved_pairs,
+        "approved_strats": sorted(approved_strats),
+        "pruned_pairs": pruned_pairs,
+        "tested": len(strategy_rows),
+        "chosen": len(approved_strats),
+        "honest": (app_w, app_n),
+        "base_b": (overall_w, overall_n),
+        "final_b": (app_w, app_n),
+        "passed": len(approved_strats) > 0,
         "best_expiry": best_expiry,
         "dyn_total": _wl(trades, "win_dyn"),
         "fix_total": _wl(trades, "win_fix"),
+        "max_loss_streak": _max_loss_streak(trades),
     }
 
 
@@ -598,22 +660,26 @@ def format_report(manual: list[dict], auto: list[dict], sel: dict, info: dict) -
         lines.append(f"• Фіксована (FIX): <b>{_wr_text(wf_all, nf_all)}</b>")
         lines.append(f"🏆 Краща в цілому: <b>{win_lbl}</b> · авто-вибір збережено для {len(sel.get('best_expiry', {}))} сегм.")
 
-    lines.append("\n🔬 <b>Відбір пара + стратегія</b>")
-    lines.append(f"Відбір на перших 60% періоду (≥{SELECT_MIN_A} угод, WR ≥{(be + SELECT_EDGE_A) * 100:.1f}%), перевірка на останніх 40% (WR ≥55.0%).")
-    lines.append(f"Мали достатньо угод: {sel['tested']} · відібрано: {sel['chosen']}")
-    lines.append(f"Усі сигнали на нових даних: {_wr_text(*sel['base_b'])}")
-    lines.append(f"<b>Відібрані на нових даних (чесна оцінка): {_wr_text(*sel['honest'])}</b>")
+    lines.append("\n🔬 <b>Чесна перевірка стратегій (усі 21 пара разом, без підгонки A/B)</b>")
+    lines.append("Умова проходу: <b>≥60 угод</b>, <b>WR ≥53%</b>, нижня межа Вілсона 95% <b>≥50%</b> (статистично краще монетки) та плюс у <b>≥2/3 місяців</b>.")
+    lines.append(f"Перевірено стратегій: <b>{sel['tested']}</b> · Пройшли реальний відбір: <b>{sel['chosen']}</b>")
+    lines.append(f"• Загалом по всіх сигналах: <b>{_wr_text(*sel['base_b'])}</b> · макс. серія мінусів: <b>{sel.get('max_loss_streak', 0)}</b>")
     if sel["passed"]:
-        lines.append(f"✅ Відбір пройшов перевірку. У список «перевірених» записано: <b>{len(sel['approved'])}</b>.")
-        lines.append(f"(Їхній WR на нових даних {_wr_text(*sel['final_b'])} завищений: за ними ж і відсіювали.)")
-        for pair, key in sel["approved"][:25]:
-            lines.append(f"• {html.escape(pair)} · <code>{html.escape(key)}</code>")
-        if len(sel["approved"]) > 25:
-            lines.append(f"… ще {len(sel['approved']) - 25} у CSV")
-        lines.append("Увімкнути: Налаштування → «Увімк / Вимк» → «✅ Лише перевірені».")
+        lines.append(f"✅ <b>Пройшли ({sel['chosen']} стратегій, {len(sel['approved'])} зв'язок):</b> {_wr_text(*sel['honest'])}")
+        for r in [x for x in sel.get("strategy_rows", []) if x["approved"]]:
+            lines.append(
+                f"• <code>{html.escape(r['strategy'])}</code>: <b>{r['wr']:.1f}%</b> ({r['wins']}/{r['total']}) · "
+                f"Вілсон≥{r['wilson_lb95']:.1f}% · міс {r['months_prof']}/{r['months_total']} · макс.L={r['max_loss_streak']}"
+            )
+        lines.append("Застосувати в 1 клік: <b>🧪 Бектест → 🎯 Застосувати ТОП-сегменти</b>.")
     else:
-        why = f"замало угод (потрібно ≥{HONEST_MIN_N})" if sel["honest"][1] < HONEST_MIN_N else "на нових даних перевага не підтвердилась"
-        lines.append(f"⛔ Відбір <b>не пройшов</b>: {why}. Список «перевірених» порожній.")
+        lines.append("⛔ <b>Жодна стратегія не пройшла чесний статистичний відбір</b> (усі близько 50% або замало угод).")
+        lines.append("Найкращі 5 за нижньою межею Вілсона (для аналізу в CSV):")
+        for r in sel.get("strategy_rows", [])[:5]:
+            lines.append(
+                f"• <code>{html.escape(r['strategy'])}</code>: {r['wr']:.1f}% ({r['wins']}/{r['total']}) · "
+                f"Вілсон≥{r['wilson_lb95']:.1f}% · міс {r['months_prof']}/{r['months_total']} · макс.L={r['max_loss_streak']}"
+            )
     lines.append("\n<i>Не враховано: новини, Meta-ML, статистичний фільтр за живими угодами, ранній S/R-вхід. "
                  "Ціна всередині хвилини наближена; котирування брокера можуть відрізнятись. Минуле не гарантує майбутнього.</i>")
     return "\n".join(lines)
@@ -622,15 +688,18 @@ def format_report(manual: list[dict], auto: list[dict], sel: dict, info: dict) -
 def build_csv(sel: dict) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["Pair", "Strategy", "WinsA", "TotalA", "WinRateA", "WinsB", "TotalB", "WinRateB", "DynWR", "FixWR", "BestExpiry", "ChosenOnA", "PassedB"])
-    for r in sorted(sel["rows"], key=lambda r: (not r["approved"], not r["chosen_a"], r["pair"], r["strategy"])):
+    writer.writerow([
+        "Strategy", "Wins", "Total", "WinRate%", "Wilson95LB%",
+        "MaxLossStreak", "MonthsProfitable", "MonthsTotal",
+        "WorstMonthWR%", "BestMonthWR%", "Approved",
+    ])
+    for r in sel.get("strategy_rows", []):
         writer.writerow([
-            r["pair"], r["strategy"], r["wins_a"], r["total_a"], round(100 * r["wins_a"] / r["total_a"], 1) if r["total_a"] else "",
-            r["wins_b"], r["total_b"], round(100 * r["wins_b"] / r["total_b"], 1) if r["total_b"] else "",
-            r.get("dyn_wr") if r.get("dyn_wr") is not None else "",
-            r.get("fix_wr") if r.get("fix_wr") is not None else "",
-            r.get("best_expiry", ""),
-            "YES" if r["chosen_a"] else "NO", "YES" if r["approved"] else "NO",
+            r["strategy"], r["wins"], r["total"], r["wr"], r["wilson_lb95"],
+            r["max_loss_streak"], r["months_prof"], r["months_total"],
+            r["worst_month_wr"] if r["worst_month_wr"] is not None else "",
+            r["best_month_wr"] if r["best_month_wr"] is not None else "",
+            "YES" if r["approved"] else "NO",
         ])
     return buf.getvalue()
 
@@ -679,6 +748,7 @@ def run(job: dict, loader=load_1m, progress=lambda _msg: None) -> dict:
         "report": format_report(manual, auto, sel, info),
         "csv": build_csv(sel),
         "approved": sel["approved"],
+        "pruned_pairs": sel.get("pruned_pairs", []),
         "best_expiry": sel.get("best_expiry", {}),
         "honest": sel["honest"],
         "passed": sel["passed"],

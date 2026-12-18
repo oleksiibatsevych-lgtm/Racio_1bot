@@ -781,6 +781,7 @@ def journal_menu_keyboard(settings: dict) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("📅 За день", callback_data="jrn|day"), InlineKeyboardButton("📈 За весь цикл", callback_data="jrn|cycle")],
         [InlineKeyboardButton("🔍 Розбір помилок", callback_data="jrn|errors"), InlineKeyboardButton("💰 Депозит і ціль", callback_data="jrn|dep_menu")],
+        [InlineKeyboardButton("🚀 План розгону (таблиця)", callback_data="jrn|ramp_menu")],
         [InlineKeyboardButton(rem_lbl, callback_data="jrn|rem_tog"), InlineKeyboardButton("📥 Експорт CSV", callback_data="jrn|export_csv")],
         [InlineKeyboardButton("🏠 Меню", callback_data="main_menu")],
     ])
@@ -790,9 +791,76 @@ def journal_deposit_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("💵 Вказати депозит", callback_data="jrn|set_dep"), InlineKeyboardButton("➖ Вивід / + поповнення", callback_data="jrn|adj_dep")],
         [InlineKeyboardButton("🎯 Задати ціль ($)", callback_data="jrn|set_goal_amt"), InlineKeyboardButton("🎯 Задати ціль (%)", callback_data="jrn|set_goal_pct")],
+        [InlineKeyboardButton("🚀 План розгону (таблиця)", callback_data="jrn|ramp_menu")],
         [InlineKeyboardButton("🔄 Обнулити цикл (новий старт)", callback_data="jrn|reset_cycle")],
         [InlineKeyboardButton("⬅️ До щоденника", callback_data="jrn|menu")],
     ])
+
+
+
+
+def journal_ramp_keyboard(cur_bal: float = 0.0, has_active: bool = False) -> InlineKeyboardMarkup:
+    rows = []
+    if has_active:
+        rows.append([InlineKeyboardButton("📋 Мій активний план (відмітити дні)", callback_data="jrn|ramp_show")])
+    rows += [
+        [InlineKeyboardButton("✏️ Свій розрахунок (сума / ціль / дні)", callback_data="jrn|ramp_custom")],
+        [InlineKeyboardButton("100 → 500 (14д)", callback_data="jrn|ramp_p|100|500|14"), InlineKeyboardButton("500 → 2 500 (14д)", callback_data="jrn|ramp_p|500|2500|14")],
+        [InlineKeyboardButton("1 000 → 10 000 (21д)", callback_data="jrn|ramp_p|1000|10000|21"), InlineKeyboardButton("10 000 → 160 000 (14д)", callback_data="jrn|ramp_p|10000|160000|14")],
+    ]
+    if cur_bal > 0:
+        b = round(cur_bal, 2)
+        rows.insert(1, [
+            InlineKeyboardButton(f"Від балансу x2 (14д)", callback_data=f"jrn|ramp_p|{b}|{round(b*2, 2)}|14"),
+            InlineKeyboardButton(f"Від балансу x3 (20д)", callback_data=f"jrn|ramp_p|{b}|{round(b*3, 2)}|20"),
+        ])
+    rows.append([InlineKeyboardButton("⬅️ До щоденника", callback_data="jrn|menu")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _ramp_progress_keyboard(plan: dict) -> InlineKeyboardMarkup:
+    done = sorted({int(x) for x in (plan.get("done_days") or [])})
+    total_days = int(plan.get("days") or 0)
+    next_day = next((d for d in range(1, total_days + 1) if d not in done), None)
+    rows = []
+    if next_day is not None:
+        rows.append([InlineKeyboardButton(f"✅ День {next_day} виконано!", callback_data=f"jrn|ramp_done|{next_day}")])
+    if done:
+        last_d = done[-1]
+        rows.append([InlineKeyboardButton(f"↩️ Відмінити день {last_d}", callback_data=f"jrn|ramp_undo|{last_d}")])
+    rows.append([
+        InlineKeyboardButton("🔄 Інший план", callback_data="jrn|ramp_menu"),
+        InlineKeyboardButton("📒 До щоденника", callback_data="jrn|menu"),
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
+def _send_ramp_plan_obj(chat_id: int, plan: dict, currency: str = ""):
+    cur = currency or str(plan.get("currency") or "")
+    done = sorted({int(x) for x in (plan.get("done_days") or [])})
+    total_days = int(plan.get("days") or 0)
+    caption = journal_manager.format_ramp_plan_text(plan, currency=cur)
+    if done:
+        caption += f"\n✅ <b>Виконано: {len(done)}/{total_days} дн.</b>"
+    if total_days > 0 and len(done) >= total_days:
+        caption += "\n🏆 <b>Вітаю! Ціль плану розгону повністю досягнуто!</b>"
+    buf = chart_generator.render_ramp_plan_png(plan, currency=cur)
+    kb = _ramp_progress_keyboard(plan)
+    if buf:
+        bot.send_photo(chat_id=chat_id, photo=buf, caption=caption, parse_mode="HTML", reply_markup=kb)
+    else:
+        bot.send_message(chat_id=chat_id, text=caption, parse_mode="HTML", reply_markup=kb)
+
+
+def _send_ramp_plan(chat_id: int, start_b: float, target_b: float, days: int, currency: str = ""):
+    try:
+        plan = journal_manager.calculate_ramp_plan(start_b, target_b, days)
+        plan["done_days"] = []
+        plan["currency"] = currency
+        database.save_ramp_plan(chat_id, plan)
+        _send_ramp_plan_obj(chat_id, plan, currency=currency)
+    except Exception as e:
+        bot.send_message(chat_id=chat_id, text=f"⚠️ Не вдалося побудувати план: {html.escape(str(e)[:140])}", parse_mode="HTML")
 
 
 def _journal_overview_text(user_id: int) -> tuple[str, dict]:
@@ -1811,6 +1879,27 @@ def handle_message(update, context):
     _menu_btns = {"📡 Сигнал зараз", "🤖 Автоскан ON", "🤖 Автоскан OFF", "🔥 Скринер пар", "🔍 Радар пари", "📒 Щоденник", "📊 Статистика", "🧪 Бектест", "🎛 Налаштування", "⚙️ Стратегії", "⏳ Активні угоди", "📜 Історія"}
     if chat_id in JOURNAL_INPUT_STATE and text not in _menu_btns:
         mode = JOURNAL_INPUT_STATE.pop(chat_id)
+        if mode == "ramp_custom":
+            nums = [x.replace(",", ".") for x in str(text or "").replace("/", " ").split() if x.strip()]
+            try:
+                rt = _get_runtime_settings()
+                jset = database.get_journal_settings(chat_id)
+                all_tr = database.get_journal_trades(chat_id)
+                adjs = database.get_journal_adjustments(chat_id)
+                info = journal_manager.compute_deposit_and_goal(all_tr, jset, adjs, tz_name=rt["timezone"])
+                if len(nums) == 3:
+                    st_b, tg_b, d_cnt = float(nums[0]), float(nums[1]), int(float(nums[2]))
+                elif len(nums) == 2 and info["current_balance"] > 0:
+                    st_b, tg_b, d_cnt = float(info["current_balance"]), float(nums[0]), int(float(nums[1]))
+                else:
+                    raise ValueError("Введіть 3 числа: старт ціль дні (наприклад: 1000 5000 14)")
+                _send_ramp_plan(chat_id, st_b, tg_b, d_cnt, currency=info["currency"])
+            except Exception as e:
+                message.reply_text(
+                    f"⚠️ {html.escape(str(e)[:160])}\nПриклад: <code>10000 160000 14</code> або <code>100 500 20</code>",
+                    parse_mode="HTML",
+                )
+            return
         raw_num = str(text or "").strip().replace(",", ".").replace(" ", "")
         try:
             val = float(raw_num)
@@ -2112,9 +2201,26 @@ def _full_backtest_worker(chat_id, status_msg_id, rt):
         if not result.get("ok"):
             bot.send_message(chat_id=chat_id, text=f"❌ {result.get('error', 'Бектест не вдався')}")
             return
-        database.set_bot_setting("approved_segments", json.dumps({"items": result["approved"], "created": result["created"], "best_expiry": result.get("best_expiry", {})}, ensure_ascii=False))
+        approved_list = result["approved"]
+        database.set_bot_setting("approved_segments", json.dumps({"items": approved_list, "created": result["created"], "best_expiry": result.get("best_expiry", {})}, ensure_ascii=False))
+        auto_note = ""
+        if approved_list:
+            approved_set = {(str(p), str(k)) for p, k in approved_list}
+            on_cnt, off_cnt = 0, 0
+            for p_name in PAIRS_MAP:
+                for skey in STRATEGIES_META:
+                    keep = (p_name, skey) in approved_set
+                    database.set_pair_strategy_status(p_name, skey, keep)
+                    if keep:
+                        on_cnt += 1
+                    else:
+                        off_cnt += 1
+            database.set_bot_setting("approved_only", "1")
+            auto_note = f"\n🎯 <b>Авто-фільтр застосовано:</b> увімкнено <b>{on_cnt}</b> зв'язок пара×стратегія, вимкнено <b>{off_cnt}</b>."
+        else:
+            auto_note = "\n⚠️ <b>Жодна стратегія не пройшла поріг</b> — старі перемикачі не змінено, щоб не зупиняти бота повністю."
         progress("готово")
-        send_chunked_html(chat_id, result["report"])
+        send_chunked_html(chat_id, result["report"] + auto_note)
         bot.send_document(
             chat_id=chat_id, document=io.BytesIO(result["csv"].encode("utf-8-sig")),
             filename="full_backtest_segments.csv", caption="📊 Пара × стратегія: відбір (A) та перевірка (B)",
@@ -2248,6 +2354,51 @@ def handle_callback(update, context):
             database.save_journal_settings(chat_id, reminder_enabled=new_rem)
             txt, jset = _journal_overview_text(chat_id)
             _safe_edit(query, txt, parse_mode="HTML", reply_markup=journal_menu_keyboard(jset))
+        elif j_act == "ramp_menu":
+            active_p = database.get_ramp_plan(chat_id)
+            _safe_edit(
+                query,
+                "🚀 <b>План розгону депозиту</b>\n"
+                "Будує таблицю з плавним зниженням щоденного % ризику — кожен наступний день дає більший абсолютний профіт, а фінішна цифра підганяється під вашу ціль.\n\n"
+                "Можна відмічати виконані дні — прогрес зберігається автоматично.",
+                parse_mode="HTML",
+                reply_markup=journal_ramp_keyboard(info["current_balance"], has_active=bool(active_p)),
+            )
+        elif j_act == "ramp_show":
+            active_p = database.get_ramp_plan(chat_id)
+            if not active_p:
+                bot.send_message(chat_id=chat_id, text="⚠️ Активного плану ще немає. Оберіть шаблон або створіть свій.", reply_markup=journal_ramp_keyboard(info["current_balance"]))
+            else:
+                _send_ramp_plan_obj(chat_id, active_p, currency=active_p.get("currency") or info["currency"])
+        elif j_act == "ramp_done" and len(parts) >= 3:
+            active_p = database.get_ramp_plan(chat_id)
+            if active_p:
+                d_num = int(parts[2])
+                done = sorted({int(x) for x in (active_p.get("done_days") or [])} | {d_num})
+                active_p["done_days"] = done
+                database.save_ramp_plan(chat_id, active_p)
+                _send_ramp_plan_obj(chat_id, active_p, currency=active_p.get("currency") or info["currency"])
+        elif j_act == "ramp_undo" and len(parts) >= 3:
+            active_p = database.get_ramp_plan(chat_id)
+            if active_p:
+                d_num = int(parts[2])
+                done = sorted({int(x) for x in (active_p.get("done_days") or [])} - {d_num})
+                active_p["done_days"] = done
+                database.save_ramp_plan(chat_id, active_p)
+                _send_ramp_plan_obj(chat_id, active_p, currency=active_p.get("currency") or info["currency"])
+        elif j_act == "ramp_custom":
+            JOURNAL_INPUT_STATE[chat_id] = "ramp_custom"
+            hint = f" (або 2 числа: <code>ціль дні</code>, щоб почати з балансу {info['current_balance']:.2f})" if info["current_balance"] > 0 else ""
+            bot.send_message(
+                chat_id=chat_id,
+                text=f"✏️ Надішліть 3 числа через пробіл: <code>старт ціль дні</code>{hint}\nНаприклад: <code>10000 160000 14</code>",
+                parse_mode="HTML",
+            )
+        elif j_act == "ramp_p" and len(parts) >= 5:
+            try:
+                _send_ramp_plan(chat_id, float(parts[2]), float(parts[3]), int(float(parts[4])), currency=info["currency"])
+            except Exception as e:
+                bot.send_message(chat_id=chat_id, text=f"⚠️ Помилка: {html.escape(str(e)[:140])}")
         elif j_act == "export_csv":
             if not all_trades:
                 bot.send_message(chat_id=chat_id, text="📒 У щоденнику поки немає угод для експорту.")

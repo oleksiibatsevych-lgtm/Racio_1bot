@@ -128,6 +128,7 @@ def init_db():
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
             """)
+            cursor.execute("ALTER TABLE journal_settings ADD COLUMN IF NOT EXISTS ramp_plan_json TEXT;")
             cursor.execute("UPDATE signals SET status = 'PENDING' WHERE status = 'PROCESSING';")
         conn.commit()
     except Exception as e:
@@ -1144,6 +1145,52 @@ def get_journal_reminder_users() -> list[dict]:
             return [dict(r) for r in cursor.fetchall()]
     except Exception:
         return []
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def save_ramp_plan(user_id: int, plan_dict: dict | None) -> bool:
+    import json
+    conn = None
+    try:
+        raw = json.dumps(plan_dict, ensure_ascii=False) if plan_dict is not None else None
+        conn = get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO journal_settings (user_id, ramp_plan_json, updated_at)
+                VALUES (%s, %s, CURRENT_TIMESTAMP)
+                ON CONFLICT (user_id) DO UPDATE SET
+                    ramp_plan_json = EXCLUDED.ramp_plan_json,
+                    updated_at = CURRENT_TIMESTAMP;
+                """,
+                (user_id, raw),
+            )
+        conn.commit()
+        return True
+    except Exception as e:
+        logger.error(f"⚠️ Помилка save_ramp_plan: {e}")
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def get_ramp_plan(user_id: int) -> dict | None:
+    import json
+    conn = None
+    try:
+        conn = get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT ramp_plan_json FROM journal_settings WHERE user_id = %s;", (user_id,))
+            row = cursor.fetchone()
+            if row and row[0]:
+                return json.loads(row[0])
+        return None
+    except Exception as e:
+        logger.error(f"⚠️ Помилка get_ramp_plan: {e}")
+        return None
     finally:
         if conn is not None:
             conn.close()

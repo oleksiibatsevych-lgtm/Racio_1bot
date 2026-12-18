@@ -21,6 +21,7 @@ from strategies_yt8_v7 import V7_CATEGORIES, V7_META, eval_v7_yt8_strategy
 from strategies_v8_channels import V8_CATEGORIES, V8_META, eval_v8_channel_strategy
 from strategies_quant_v10 import V10_CATEGORIES, V10_META, eval_v10_strategy
 from strategies_cross_v10 import XPR_CATEGORIES, XPR_META, compute_cross_signals
+from strategies_bstart_v18 import BSTART_CATEGORIES, BSTART_META, eval_bstart_strategy
 from trading_sessions import LONDON, NEW_YORK, is_killzone, session_allowed, session_name
 
 logger = logging.getLogger(__name__)
@@ -36,7 +37,7 @@ BASE_STRATEGY_CATEGORIES = {
     "SMC": "🏦 ICT / Smart Money",
     "PA": "🕯 Price Action (Свічки)",
 }
-_ALL_STRATEGY_CATEGORIES = {**BASE_STRATEGY_CATEGORIES, **EXTENDED_CATEGORIES, **EXTENDED_CATEGORIES_V2, **V3_CATEGORIES, **V4_CATEGORIES, **V6_CATEGORIES, **V7_CATEGORIES, **V8_CATEGORIES, **V10_CATEGORIES, **XPR_CATEGORIES}
+_ALL_STRATEGY_CATEGORIES = {**BASE_STRATEGY_CATEGORIES, **EXTENDED_CATEGORIES, **EXTENDED_CATEGORIES_V2, **V3_CATEGORIES, **V4_CATEGORIES, **V6_CATEGORIES, **V7_CATEGORIES, **V8_CATEGORIES, **V10_CATEGORIES, **XPR_CATEGORIES, **BSTART_CATEGORIES}
 STRATEGY_CATEGORIES = dict(_ALL_STRATEGY_CATEGORIES)
 
 GLOBAL_FILTERS = {
@@ -142,9 +143,9 @@ BASE_STRATEGIES_META = {
 WINNING_39_STRATEGIES = {'PAT_SR_RET_3M', 'V2_SRSI_1M', 'SM_OB_RET_5M', 'INN_HURST_5M', 'CLASSIC_FLAT_1M', 'PAT_MW_SWP_5M', 'PAT_FLAG_PB_5M', 'MR_VWAP_Z_5M', 'PAT_PAR_CH_5M', 'INN_HURST_3M', 'PAT_SR_RET_5M', 'PAT_TRI_BRK_3M', 'INN_VWAP_DEV_1M', 'DV_OBV_5M', 'V2_RDIV10_3M', 'V2_PIN_BB_1M', 'INN_VWAP_DEV_3M', 'V2_CCI150_5M', 'REV_BB3', 'PA_OOPS_5M', 'INN_KALMAN_3M', 'INN_EHLERS_5M', 'PAT_PAR_CH_3M', 'PAT_MW_SWP_3M', 'INN_KALMAN_5M', 'INN_EHLERS_3M', 'V2_IB_BRK_3M', 'V2_CCI150_1M', 'V2_CCI150_3M', 'REV_RSI14', 'PAT_FLAG_PB_3M', 'V2_ENG3_3M', 'REV_RSI7', 'INN_SR_CONF_1M', 'FVG_IMP_5M', 'INN_SR_CONF_5M', 'PAT_TRI_BRK_5M', 'V2_RIBBON_3M', 'V2_NR5_3M'}
 PRUNED_V4_WEAK = ['INN_EHLERS_3M', 'INN_HURST_3M', 'INN_VWAP_DEV_1M', 'INN_VWAP_DEV_3M', 'PAT_FLAG_PB_5M', 'PAT_MW_SWP_3M', 'PAT_TRI_BRK_5M', 'QNT_ENTROPY_REV_5M', 'QNT_VPIN_SR_1M', 'QNT_VPIN_SR_5M', 'V2_CCI150_3M', 'V2_PIN_BB_1M', 'V2_RIBBON_3M']
 PRUNED_V10_WEAK = {"QNT_GK_EXP_5M", "SOROKIN_COMP_BRK_5M", "SOROKIN_SR_FLIP_5M"}
-ACTIVE_STRATEGIES = (WINNING_39_STRATEGIES | set(V4_META.keys()) | set(V6_META.keys()) | set(V7_META.keys()) | set(V8_META.keys()) | set(V10_META.keys()) | set(XPR_META.keys())) - set(PRUNED_V4_WEAK) - PRUNED_V10_WEAK
+ACTIVE_STRATEGIES = set(BASE_STRATEGIES_META.keys()) | set(EXTENDED_META.keys()) | set(EXTENDED_META_V2.keys()) | set(V3_META.keys()) | set(V4_META.keys()) | set(V6_META.keys()) | set(V7_META.keys()) | set(V8_META.keys()) | set(V10_META.keys()) | set(XPR_META.keys()) | set(BSTART_META.keys())
 FULL_STRATEGIES_META = {
-    k: v for k, v in {**BASE_STRATEGIES_META, **EXTENDED_META, **EXTENDED_META_V2, **V3_META, **V4_META, **V6_META, **V7_META, **V8_META, **V10_META, **XPR_META}.items()
+    k: v for k, v in {**BASE_STRATEGIES_META, **EXTENDED_META, **EXTENDED_META_V2, **V3_META, **V4_META, **V6_META, **V7_META, **V8_META, **V10_META, **XPR_META, **BSTART_META}.items()
     if k in ACTIVE_STRATEGIES
 }
 COMPACT_CATEGORIES = {
@@ -154,6 +155,8 @@ COMPACT_CATEGORIES = {
     "TREND_CH": "📈 Тренд, Канали та Стиснення",
     "QUANT_STAT": "🧬 Квантові і Математичні",
     "CROSS_PAIR": "🌐 Крос-парні (21 пара)",
+    "BSTART_V18": "🧪 Тестові (BS + V10/V4)",
+    "ARCH_BASE": "🏛 Базові архівні",
 }
 _COMPACT_MAP = {
     "CLASSIC_FLAT_1M": "MR_OSC", "REV_RSI14": "MR_OSC", "REV_BB3": "MR_OSC", "REV_RSI7": "MR_OSC",
@@ -173,10 +176,17 @@ _COMPACT_MAP = {
     "QNT_CUSUM_BRK_5M": "QUANT_STAT", "QNT_CUSUM_BRK_3M": "QUANT_STAT",
     "QNT_KAMA_ER_5M": "QUANT_STAT", "QNT_KAMA_ER_3M": "QUANT_STAT",
     "XPR_CCY_STR_5M": "CROSS_PAIR", "XPR_SPREAD_Z_5M": "CROSS_PAIR",
+    "QNT_GK_EXP_5M": "BSTART_V18", "SOROKIN_COMP_BRK_5M": "BSTART_V18", "SOROKIN_SR_FLIP_5M": "BSTART_V18",
+    "BSTART_7STEPS_1M": "BSTART_V18", "BSTART_4CANDLES_1M": "BSTART_V18", "BSTART_OSENILO_1M": "BSTART_V18",
+    "BSTART_OSENILO_5M": "BSTART_V18", "BSTART_CONCEPT_1M": "BSTART_V18",
+    "SOROKIN_FVG_FILL_3M": "BSTART_V18", "SOROKIN_FVG_REB_5M": "BSTART_V18",
+    "INN_EHLERS_3M": "QUANT_STAT", "INN_HURST_3M": "QUANT_STAT", "INN_VWAP_DEV_1M": "QUANT_STAT",
+    "INN_VWAP_DEV_3M": "QUANT_STAT", "PAT_FLAG_PB_5M": "PA_SR", "PAT_MW_SWP_3M": "PA_SR",
+    "PAT_TRI_BRK_5M": "PA_SR", "QNT_ENTROPY_REV_5M": "QUANT_STAT", "QNT_VPIN_SR_1M": "QUANT_STAT",
+    "QNT_VPIN_SR_5M": "QUANT_STAT", "V2_CCI150_3M": "MR_OSC", "V2_PIN_BB_1M": "PA_SR", "V2_RIBBON_3M": "TREND_CH",
 }
 for _sk, _sm in FULL_STRATEGIES_META.items():
-    if _sk in _COMPACT_MAP:
-        _sm["category"] = _COMPACT_MAP[_sk]
+    _sm["category"] = _COMPACT_MAP.get(_sk, "ARCH_BASE")
 STRATEGY_CATEGORIES = dict(COMPACT_CATEGORIES)
 DELETED_FILE = Path(__file__).with_name("deleted_strategies.json")
 _REG_LOCK = threading.RLock()
@@ -1124,6 +1134,8 @@ def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | No
         raw = eval_v8_channel_strategy(df, strategy_key, ind, htf_trend)
     elif strategy_key in V10_META:
         raw = eval_v10_strategy(df, strategy_key, ind, htf_trend)
+    elif strategy_key in BSTART_META:
+        raw = eval_bstart_strategy(df, strategy_key, ind, pair_name=pair_name)
     elif strategy_key in XPR_META:
         if cross_signals and strategy_key in cross_signals and len(cross_signals[strategy_key]) == n:
             raw = np.asarray(cross_signals[strategy_key], dtype=np.int8)
