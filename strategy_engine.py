@@ -1036,7 +1036,7 @@ def get_cross_signals_for_pair(pair_name: str) -> dict[str, np.ndarray] | None:
         return _CROSS_SIG_CACHE.get(pair_name)
 
 
-def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | None = None, htf_ctx: dict | None = None, regime_filter: bool = True, cross_signals: dict | None = None) -> np.ndarray:
+def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | None = None, htf_ctx: dict | None = None, regime_filter: bool = True, cross_signals: dict | None = None, pair_name: str = "") -> np.ndarray:
     if strategy_key in rev.PRESETS:
         if len(df) < 201:
             return np.zeros(len(df), dtype=np.int8)
@@ -1391,7 +1391,7 @@ def generate_all_candidates(pair_name: str, frames: dict[str, pd.DataFrame], now
             htf_ctx = htf_cache[htf_key]
 
         xsig = get_cross_signals_for_pair(pair_name) if strategy_key in XPR_META else None
-        sig_series = evaluate_strategy_series(closed, strategy_key, ind=ind, htf_ctx=htf_ctx, regime_filter=use_regime, cross_signals=xsig)
+        sig_series = evaluate_strategy_series(closed, strategy_key, ind=ind, htf_ctx=htf_ctx, regime_filter=use_regime, cross_signals=xsig, pair_name=pair_name)
         sig_val = int(sig_series[-1]) if len(sig_series) else 0
         if sig_val == 0:
             continue
@@ -1513,7 +1513,7 @@ def preview_pair_signals(pair_name: str, frames: dict[str, pd.DataFrame], now, s
             if htf_key not in htf_cache:
                 htf_cache[htf_key] = htf_alignment(closed, closed_by_tf.get(f"{htf_min}m"), tf_min, htf_min)
             htf_ctx = htf_cache[htf_key]
-        sig_series = evaluate_strategy_series(closed, strategy_key, ind=ind, htf_ctx=htf_ctx, regime_filter=use_regime)
+        sig_series = evaluate_strategy_series(closed, strategy_key, ind=ind, htf_ctx=htf_ctx, regime_filter=use_regime, pair_name=pair_name)
         sv = int(sig_series[-1]) if len(sig_series) else 0
         if sv > 0:
             call_strats.append(strategy_key)
@@ -1604,7 +1604,7 @@ def generate_early_sr_candidates(
             continue
         if pair_enabled is not None and not pair_enabled(pair_name, strategy_key):
             continue
-        sig_series = evaluate_strategy_series(df5, strategy_key, ind=ind5, htf_ctx=htf_ctx, regime_filter=use_regime)
+        sig_series = evaluate_strategy_series(df5, strategy_key, ind=ind5, htf_ctx=htf_ctx, regime_filter=use_regime, pair_name=pair_name)
         sv = int(sig_series[-1]) if len(sig_series) else 0
         if sv > 0:
             (agreeing if rec_dir == "CALL" else opposing).append(strategy_key)

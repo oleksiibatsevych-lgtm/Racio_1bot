@@ -157,7 +157,7 @@ class PairData:
                         htf_cache[htf_min] = htf_alignment(df, frames.get(f"{htf_min}m"), tf_min, htf_min)
                     htf_ctx = htf_cache[htf_min]
                     has_htf[row] = True
-                series = np.asarray(evaluate_strategy_series(df, key, ind=ind, htf_ctx=htf_ctx, regime_filter=use_regime), dtype=np.int8)
+                series = np.asarray(evaluate_strategy_series(df, key, ind=ind, htf_ctx=htf_ctx, regime_filter=use_regime, pair_name=pair), dtype=np.int8)
                 min_bars = 201 if (tf_min == 5 or key.startswith("PSAR_EMA")) else 120
                 series = series.copy()
                 series[: min_bars - 1] = 0
