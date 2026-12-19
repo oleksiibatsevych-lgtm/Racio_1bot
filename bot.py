@@ -790,9 +790,15 @@ def journal_menu_keyboard(settings: dict) -> InlineKeyboardMarkup:
     ])
 
 
+def _dual_deposits_text(user_id: int) -> str:
+    deps = database.get_dual_deposits(user_id)
+    return f"💼 <b>Окремі депозити:</b>\n• 💵 USD: <b>{deps['USD']:.2f} $</b>\n• ₴ UAH: <b>{deps['UAH']:.2f} ₴</b>"
+
+
 def journal_deposit_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("💵 Вказати депозит", callback_data="jrn|set_dep"), InlineKeyboardButton("➖ Вивід / + поповнення", callback_data="jrn|adj_dep")],
+        [InlineKeyboardButton("💵 Депозит (USD)", callback_data="jrn|set_dep_usd"), InlineKeyboardButton("₴ Депозит (UAH)", callback_data="jrn|set_dep_uah")],
+        [InlineKeyboardButton("➖ Вивід / + поповнення", callback_data="jrn|adj_dep")],
         [InlineKeyboardButton("🎯 Задати ціль ($)", callback_data="jrn|set_goal_amt"), InlineKeyboardButton("🎯 Задати ціль (%)", callback_data="jrn|set_goal_pct")],
         [InlineKeyboardButton("🚀 План розгону (таблиця)", callback_data="jrn|ramp_menu")],
         [InlineKeyboardButton("🔄 Обнулити цикл (новий старт)", callback_data="jrn|reset_cycle")],
@@ -1957,12 +1963,16 @@ def handle_message(update, context):
             message.reply_text("⚠️ Введіть число (наприклад: <code>500</code> або <code>-100</code>).", parse_mode="HTML")
             return
         rt = _get_runtime_settings()
-        if mode == "set_dep":
+        if mode in ("set_dep", "set_dep_usd", "set_dep_uah"):
             if val <= 0:
                 message.reply_text("⚠️ Депозит має бути більшим за 0.")
                 return
-            database.save_journal_settings(chat_id, deposit_start=val, cycle_started_at=get_utc_now().replace(tzinfo=None))
-            msg_ok = f"✅ Стартовий депозит встановлено: <b>{val:.2f}</b> (новий цикл запущено)."
+            dep_cur = "UAH" if mode == "set_dep_uah" else "USD"
+            database.save_dual_deposit(chat_id, dep_cur, val)
+            if dep_cur == "USD":
+                database.save_journal_settings(chat_id, deposit_start=val, cycle_started_at=get_utc_now().replace(tzinfo=None))
+            sym = "₴" if dep_cur == "UAH" else "$"
+            msg_ok = f"✅ Депозит <b>{dep_cur}</b> встановлено: <b>{val:.2f} {sym}</b>."
         elif mode == "adj_dep":
             database.add_journal_adjustment(chat_id, "withdraw" if val < 0 else "deposit", val, "Ручне коригування")
             msg_ok = f"✅ Коригування балансу зафіксовано: <b>{val:+.2f}</b>."
@@ -1984,7 +1994,7 @@ def handle_message(update, context):
         tr = database.get_journal_trades(chat_id)
         ad = database.get_journal_adjustments(chat_id)
         info = journal_manager.compute_deposit_and_goal(tr, s, ad, tz_name=rt["timezone"])
-        message.reply_text(msg_ok + "\n\n" + journal_manager.format_deposit_goal_report(info), parse_mode="HTML", reply_markup=journal_deposit_keyboard())
+        message.reply_text(msg_ok + "\n\n" + _dual_deposits_text(chat_id) + "\n\n" + journal_manager.format_deposit_goal_report(info), parse_mode="HTML", reply_markup=journal_deposit_keyboard())
         return
     if text == "📒 Щоденник":
         txt, jset = _journal_overview_text(chat_id)
@@ -2270,39 +2280,26 @@ def _full_backtest_worker(chat_id, status_msg_id, rt, include_cp=False, raw_mode
             logger.warning(f"Не вдалося зберегти bt_db_rows: {_bt_e}")
         database.set_bot_setting("approved_segments", json.dumps({"items": approved_list, "created": result["created"], "best_expiry": result.get("best_expiry", {})}, ensure_ascii=False))
         auto_note = ""
-        if approved_list:
-            approved_set = {(str(p), str(k)) for p, k in approved_list}
-            on_cnt, off_cnt = 0, 0
-            for p_name in PAIRS_MAP:
-                for skey in STRATEGIES_META:
-                    keep = (p_name, skey) in approved_set
-                    database.set_pair_strategy_status(p_name, skey, keep)
-                    if keep:
-                        on_cnt += 1
-                    else:
-                        off_cnt += 1
-            database.set_bot_setting("approved_only", "1")
-            auto_note = f"\n🎯 <b>Авто-фільтр застосовано:</b> увімкнено <b>{on_cnt}</b> зв'язок пара×стратегія, вимкнено <b>{off_cnt}</b>."
-        else:
-            auto_note = "\n⚠️ <b>Жодна стратегія не пройшла жорсткий поріг схвалення (WR≥53%, LB≥50%)</b> — але завідомо програшні (&lt;50% на ≥30 угодах) усе одно вимкнено."
-        try:
-            _s_agg = {}
-            for _r in (result.get("bt_db_rows") or []):
-                _sk = _r["strategy"]
-                _rec = _s_agg.setdefault(_sk, [0, 0])
-                _rec[0] += int(_r["wins"])
-                _rec[1] += int(_r["total"])
-            _disabled_cnt = 0
-            for _sk, (_sw, _st) in _s_agg.items():
-                if _st >= 30 and (_sw / _st) < 0.50:
-                    strategies_status[_sk] = False
-                    for _pn in PAIRS_MAP:
-                        database.set_pair_strategy_status(_pn, _sk, False)
-                    _disabled_cnt += 1
-            if _disabled_cnt:
-                auto_note += f"\n⛔ <b>Авто-вимкнено завідомо програшних стратегій (&lt;50% WR, ≥30 угод): {_disabled_cnt}</b>"
-        except Exception as _dis_e:
-            logger.warning(f"Помилка авто-вимкнення програшних: {_dis_e}")
+        approved_set = {(str(p), str(k)) for p, k in (approved_list or [])}
+        on_cnt, off_cnt = 0, 0
+        active_strats = set()
+        for p_name in PAIRS_MAP:
+            for skey in STRATEGIES_META:
+                keep = (p_name, skey) in approved_set
+                database.set_pair_strategy_status(p_name, skey, keep)
+                if keep:
+                    on_cnt += 1
+                    active_strats.add(skey)
+                else:
+                    off_cnt += 1
+        for skey in STRATEGIES_META:
+            strategies_status[skey] = skey in active_strats
+        database.set_bot_setting("approved_only", "1")
+        auto_note = (
+            f"\n🎯 <b>Застосовано по парах×стратегіях (WR≥50%, стрік≤6, ≥15 угод):</b>\n"
+            f"• Увімкнено зв'язок: <b>{on_cnt}</b> (у <b>{len(active_strats)}</b> стратегіях)\n"
+            f"• Вимкнено зв'язок: <b>{off_cnt}</b> (глобальні галочки синхронізовано)"
+        )
         progress("готово")
         send_chunked_html(chat_id, result["report"] + auto_note)
         bot.send_document(
@@ -2415,10 +2412,13 @@ def handle_callback(update, context):
             if h_buf:
                 bot.send_photo(chat_id=chat_id, photo=h_buf, caption="📊 Карта годин: PnL і WinRate%")
         elif j_act == "dep_menu":
-            _safe_edit(query, journal_manager.format_deposit_goal_report(info), parse_mode="HTML", reply_markup=journal_deposit_keyboard())
-        elif j_act == "set_dep":
-            JOURNAL_INPUT_STATE[chat_id] = "set_dep"
-            bot.send_message(chat_id=chat_id, text="💵 Надішліть у чат ваш поточний стартовий депозит (наприклад: <code>500</code>):", parse_mode="HTML")
+            _safe_edit(query, _dual_deposits_text(chat_id) + "\n\n" + journal_manager.format_deposit_goal_report(info), parse_mode="HTML", reply_markup=journal_deposit_keyboard())
+        elif j_act in ("set_dep", "set_dep_usd"):
+            JOURNAL_INPUT_STATE[chat_id] = "set_dep_usd"
+            bot.send_message(chat_id=chat_id, text="💵 Надішліть ваш депозит у <b>USD ($)</b> (наприклад: <code>500</code>):", parse_mode="HTML")
+        elif j_act == "set_dep_uah":
+            JOURNAL_INPUT_STATE[chat_id] = "set_dep_uah"
+            bot.send_message(chat_id=chat_id, text="₴ Надішліть ваш депозит у <b>UAH (₴)</b> (наприклад: <code>10000</code>):", parse_mode="HTML")
         elif j_act == "adj_dep":
             JOURNAL_INPUT_STATE[chat_id] = "adj_dep"
             bot.send_message(chat_id=chat_id, text="➖ Надішліть суму виводу з мінусом (напр. <code>-150</code>) або поповнення з плюсом (напр. <code>+100</code>):", parse_mode="HTML")

@@ -1228,3 +1228,35 @@ def save_ramp_plans(user_id: int, plans: list[dict]) -> bool:
 def delete_ramp_plan(user_id: int, slot_id: int) -> bool:
     plans = [p for p in get_ramp_plans(user_id) if int(p.get("slot_id") or 1) != int(slot_id)]
     return save_ramp_plans(user_id, plans)
+
+
+def get_dual_deposits(user_id: int) -> dict[str, float]:
+    """Return {'USD': float, 'UAH': float} for separate parallel deposits."""
+    import json
+    raw = get_bot_setting(f"dual_deposits_v1_{user_id}")
+    if raw:
+        try:
+            d = json.loads(raw)
+            if isinstance(d, dict):
+                return {"USD": float(d.get("USD") or 0.0), "UAH": float(d.get("UAH") or 0.0)}
+        except Exception:
+            pass
+    legacy_usd = 0.0
+    try:
+        js = get_journal_settings(user_id) or {}
+        legacy_usd = float(js.get("deposit_start") or 0.0)
+    except Exception:
+        pass
+    return {"USD": legacy_usd, "UAH": 0.0}
+
+
+def save_dual_deposit(user_id: int, currency: str, amount: float) -> dict[str, float]:
+    """Save separate USD or UAH deposit (keeps legacy journal_settings.deposit_start synced for USD)."""
+    import json
+    cur = "UAH" if str(currency).upper() == "UAH" else "USD"
+    deps = get_dual_deposits(user_id)
+    deps[cur] = round(max(0.0, float(amount)), 2)
+    set_bot_setting(f"dual_deposits_v1_{user_id}", json.dumps(deps, ensure_ascii=False))
+    if cur == "USD":
+        save_journal_settings(user_id, deposit_start=deps["USD"])
+    return deps
