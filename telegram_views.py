@@ -110,7 +110,7 @@ def compute_signal_confidence(cand: dict, payout: float = PAYOUT) -> tuple[int, 
     adx = cand.get("adx")
     meta = STRATEGIES_META.get(preset, {})
     regime = str(cand.get("regime") or meta.get("regime") or "").upper()
-    cat = str(meta.get("category") or "").upper()
+    cat = str(meta.get("family") or meta.get("category") or "").upper()
     is_reversion_style = (
         regime in ("REVERSION", "RANGE", "SMC", "PA")
         or cat in ("REVERSION", "OSCILLATOR", "SMC", "PA", "MEAN", "DIV")
@@ -207,7 +207,7 @@ def signal_card(pair, cand, entry, now, tz_name: str = "Europe/Kyiv", risk_amoun
         f"⏳ <b>ЕКСПІРАЦІЯ: {exp} ХВИЛИН</b>",
         f"👉 {big_digits(exp)} <b>ХВ</b>",
         f"🕒 До <b>{expires_local:%H:%M} {html.escape(tz_label)}</b> ({expires_utc:%H:%M} UTC) · {exp_mode_label}",
-        f"{conf_ico} Впевненість: <b>{conf_pct}% ({conf_label})</b> [{conf_bar}]",
+        f"{conf_ico} Рейтинг: <b>{conf_pct}% ({conf_label})</b> [{conf_bar}]",
     ]
 
     rsi_part = f" · RSI: {float(cand['rsi']):.1f}" if cand.get("rsi") is not None else ""
@@ -264,8 +264,9 @@ def stats_text(rows, period, auto_disabled_global=None, payout: float = PAYOUT, 
     wr_pct = (100.0 * wins / total) if total else 0.0
     ev_pct = ((wins / total) * float(payout) - (1.0 - wins / total)) * 100.0 if total else 0.0
     be_pct = break_even_pct(payout)
+    ev_line = f"EV на ставку: <b>{ev_pct:+.1f}%</b> (орієнтир BE {be_pct:.1f}%)\n" if total else ""
 
-    lines = [f"📊 <b>Статистика · {PERIODS[period]}</b>"]
+    lines = [f"{ev_line}📊 <b>Статистика · {PERIODS[period]}</b>"]
     if not total:
         lines.append("⚪ <b>Загалом:</b> немає завершених угод\nУгод за цей період немає.")
         return "\n".join(lines)

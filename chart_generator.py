@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.backends.backend_agg import FigureCanvasAgg as FigureCanvas
 from matplotlib.figure import Figure
-from matplotlib.patches import Rectangle
+from matplotlib.patches import FancyBboxPatch, Rectangle
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +38,9 @@ def render_signal_chart(
     tf_label: str = "5M",
     subtitle: str = "",
     max_bars: int = 48,
+    poc_price: Optional[float] = None,
+    tf_lights: Optional[dict] = None,
+    channel: Optional[dict] = None,
 ) -> Optional[io.BytesIO]:
     """Render a clean dark candlestick PNG chart with S/R zones and optional entry arrow."""
     if df is None or df.empty:
@@ -156,6 +159,32 @@ def render_signal_chart(
             tick_lbls = [str(i) for i in tick_idx]
         ax.set_xticks(tick_idx)
         ax.set_xticklabels(tick_lbls)
+
+        # V20: Volume Profile POC dashed line
+        if poc_price is not None and np.isfinite(poc_price):
+            ax.axhline(float(poc_price), color="#F59E0B", linestyle=":", linewidth=1.2, alpha=0.85, zorder=2)
+            ax.text(n - 0.6, float(poc_price), " POC", color="#F59E0B", fontsize=7.2, va="center", ha="left", fontweight="bold")
+
+        # V20: Linear regression channel overlay
+        if isinstance(channel, dict) and channel.get("upper_start") is not None:
+            cw = min(int(channel.get("window", n)), n)
+            x0, x1 = n - cw, n - 1
+            ax.plot([x0, x1], [float(channel["upper_start"]), float(channel["upper"])], color="#58A6FF", linestyle="--", linewidth=1.1, alpha=0.75, zorder=2)
+            ax.plot([x0, x1], [float(channel["lower_start"]), float(channel["lower"])], color="#58A6FF", linestyle="--", linewidth=1.1, alpha=0.75, zorder=2)
+
+        # V20: Compact TF traffic-light strip at top-left
+        if isinstance(tf_lights, dict) and tf_lights:
+            parts = []
+            for tk, tv in tf_lights.items():
+                sym = "▲" if tv > 0 else ("▼" if tv < 0 else "▪")
+                parts.append(f"{tk}:{sym}")
+            ax.text(
+                0.015, 0.96, "TF  " + "  ".join(parts),
+                transform=ax.transAxes, color="#C9D1D9", fontsize=7.6,
+                va="top", ha="left", fontweight="bold",
+                bbox=dict(boxstyle="round,pad=0.25", facecolor="#161B22", edgecolor="#30363D", alpha=0.88),
+                zorder=5,
+            )
 
         title = f"{pair_name} · {tf_label}"
         if sig in ("CALL", "PUT"):
@@ -430,4 +459,193 @@ def render_ramp_plan_png(plan: dict, currency: str = "") -> Optional[io.BytesIO]
         return buf
     except Exception as e:
         logger.warning(f"render_ramp_plan_png error: {e}")
+        return None
+
+
+def render_currency_strength_png(cs_matrix: dict, title: str = "Карта сили валют") -> Optional[io.BytesIO]:
+    """Render dark-theme 7-currency strength heatmap (5m / 15m / 1h)."""
+    if not cs_matrix:
+        return None
+    try:
+        tfs = [k for k in ("5m", "15m", "60m") if k in cs_matrix]
+        if not tfs:
+            return None
+        ccys = sorted({c for tf in tfs for c in cs_matrix[tf].keys()})
+        if not ccys:
+            return None
+        # Sort by average strength descending
+        ccys.sort(key=lambda c: sum(cs_matrix[tf].get(c, 0.0) for tf in tfs) / len(tfs), reverse=True)
+        fig = Figure(figsize=(6.4, 4.2), facecolor="#0B0F14")
+        FigureCanvas(fig)
+        ax = fig.add_axes([0.0, 0.0, 1.0, 1.0])
+        ax.set_facecolor("#0B0F14")
+        ax.axis("off")
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+        ax.text(0.04, 0.93, title, color="#FFFFFF", fontsize=12.5, fontweight="bold", va="center")
+        ax.text(0.96, 0.93, "відносний імпульс (-100 .. +100)", color="#8B949E", fontsize=8.0, ha="right", va="center")
+
+        tf_labels = {"5m": "5M", "15m": "15M", "60m": "1H"}
+        col_x = [0.16 + i * 0.25 for i in range(len(tfs))]
+        for cx, tf in zip(col_x, tfs):
+            ax.text(cx + 0.10, 0.84, tf_labels.get(tf, tf), color="#8B949E", fontsize=9.0, fontweight="bold", ha="center", va="center")
+
+        row_h = min(0.095, 0.72 / max(len(ccys), 1))
+        for ri, ccy in enumerate(ccys):
+            y = 0.76 - ri * row_h
+            ax.text(0.08, y, ccy, color="#E6EDF3", fontsize=9.8, fontweight="bold", ha="center", va="center")
+            for cx, tf in zip(col_x, tfs):
+                val = float(cs_matrix[tf].get(ccy, 0.0))
+                if val >= 25:
+                    bg, fg = "#133A22", "#3FB950"
+                elif val > 0:
+                    bg, fg = "#162A1F", "#7EE787"
+                elif val <= -25:
+                    bg, fg = "#3D181C", "#F85149"
+                elif val < 0:
+                    bg, fg = "#2B181A", "#FFA198"
+                else:
+                    bg, fg = "#161B22", "#8B949E"
+                ax.add_patch(FancyBboxPatch((cx, y - row_h * 0.36), 0.20, row_h * 0.72, boxstyle="round,pad=0.008,rounding_size=0.012", facecolor=bg, edgecolor="#30363D", linewidth=0.6))
+                ax.text(cx + 0.10, y, f"{val:+.0f}", color=fg, fontsize=9.2, fontweight="bold", ha="center", va="center")
+
+        # Highlight top imbalance pair
+        if len(ccys) >= 2:
+            best_txt = f"Максимальний дисбаланс: {ccys[0]} (сильна) vs {ccys[-1]} (слабка)"
+            ax.text(0.50, 0.05, best_txt, color="#58A6FF", fontsize=8.4, fontweight="bold", ha="center", va="center")
+
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", facecolor="#0B0F14", dpi=160)
+        buf.seek(0)
+        buf.name = "currency_strength.png"
+        return buf
+    except Exception as e:
+        logger.warning(f"render_currency_strength_png error: {e}")
+        return None
+
+
+def render_day_passport_png(
+    date_label: str,
+    pair_states: dict,
+    muted_pairs: set,
+    macro_label: str = "Нейтральний фон",
+    ramp_progress: tuple = (0, 0, 0.0),
+    news_items: Optional[list] = None,
+    active_strats_count: int = 11,
+) -> Optional[io.BytesIO]:
+    """Render compact mobile dark-theme Day Passport PNG dashboard."""
+    try:
+        fig = Figure(figsize=(6.8, 5.6), facecolor="#0B0F14")
+        FigureCanvas(fig)
+        ax = fig.add_axes([0.0, 0.0, 1.0, 1.0])
+        ax.set_facecolor("#0B0F14")
+        ax.axis("off")
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+
+        ax.text(0.04, 0.94, f"ПАСПОРТ ДНЯ · {date_label}", color="#FFFFFF", fontsize=12.5, fontweight="bold", va="center")
+        ax.text(0.96, 0.94, f"Стратегій: {active_strats_count}", color="#58A6FF", fontsize=8.5, fontweight="bold", ha="right", va="center")
+        ax.text(0.04, 0.885, f"Фон: {macro_label}", color="#C9D1D9", fontsize=8.5, va="center")
+
+        # Ramp progress bar
+        done_d, tot_d, pct_d = ramp_progress
+        ax.add_patch(FancyBboxPatch((0.04, 0.81), 0.92, 0.045, boxstyle="round,pad=0.004,rounding_size=0.01", facecolor="#161B22", edgecolor="#30363D", linewidth=0.8))
+        if tot_d > 0:
+            fill_w = max(0.02, min(0.92, 0.92 * (pct_d / 100.0)))
+            ax.add_patch(FancyBboxPatch((0.04, 0.81), fill_w, 0.045, boxstyle="round,pad=0.004,rounding_size=0.01", facecolor="#238636", edgecolor="none"))
+        ax.text(0.50, 0.832, f"Розгін: {done_d}/{tot_d} дн. ({pct_d:.0f}%)" if tot_d > 0 else "План розгону не активний", color="#FFFFFF", fontsize=8.2, fontweight="bold", ha="center", va="center")
+
+        # 21-pair grid (3 columns x 7 rows)
+        ax.text(0.04, 0.755, "СТАН 21 ПАРИ (флет · тренд · шторм · вимк.)", color="#8B949E", fontsize=7.6, fontweight="bold", va="center")
+        pairs = sorted(pair_states.keys())
+        cols, col_w = 3, 0.30
+        row_h = 0.068
+        for idx, p in enumerate(pairs[:21]):
+            r_i, c_i = divmod(idx, cols)
+            x = 0.04 + c_i * 0.31
+            y = 0.675 - r_i * row_h
+            st = str(pair_states.get(p, "FLAT")).upper()
+            if p in muted_pairs:
+                bg, fg, tag = "#2A1517", "#F85149", "OFF"
+            elif st == "TREND":
+                bg, fg, tag = "#12263A", "#58A6FF", "TREND"
+            elif st == "STORM":
+                bg, fg, tag = "#3B280D", "#F59E0B", "STORM"
+            else:
+                bg, fg, tag = "#13291B", "#3FB950", "FLAT"
+            ax.add_patch(FancyBboxPatch((x, y), col_w, 0.054, boxstyle="round,pad=0.003,rounding_size=0.008", facecolor=bg, edgecolor="#30363D", linewidth=0.5))
+            ax.text(x + 0.015, y + 0.027, p, color="#E6EDF3", fontsize=7.8, fontweight="bold", va="center")
+            ax.text(x + col_w - 0.015, y + 0.027, tag, color=fg, fontsize=7.2, fontweight="bold", ha="right", va="center")
+
+        # News timeline at bottom
+        ax.text(0.04, 0.175, "НАЙБЛИЖЧІ ВАЖЛИВІ НОВИНИ", color="#8B949E", fontsize=7.6, fontweight="bold", va="center")
+        if news_items:
+            for ni, n_txt in enumerate(news_items[:3]):
+                ax.text(0.04, 0.125 - ni * 0.038, f"• {str(n_txt)[:72]}", color="#E6EDF3", fontsize=7.7, va="center")
+        else:
+            ax.text(0.04, 0.125, "• Критичних новин найближчим часом немає", color="#3FB950", fontsize=7.9, va="center")
+
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", facecolor="#0B0F14", dpi=160)
+        buf.seek(0)
+        buf.name = "day_passport.png"
+        return buf
+    except Exception as e:
+        logger.warning(f"render_day_passport_png error: {e}")
+        return None
+
+
+def render_discipline_heatmap_png(
+    daily_pnl: dict,
+    daily_target: float = 0.0,
+    title: str = "Календар дисципліни (останні 35 днів)",
+) -> Optional[io.BytesIO]:
+    """Render GitHub-style square discipline heatmap PNG."""
+    try:
+        from datetime import date, timedelta
+        today = date.today()
+        start = today - timedelta(days=34)
+        fig = Figure(figsize=(6.4, 3.3), facecolor="#0B0F14")
+        FigureCanvas(fig)
+        ax = fig.add_axes([0.0, 0.0, 1.0, 1.0])
+        ax.set_facecolor("#0B0F14")
+        ax.axis("off")
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1)
+        ax.text(0.04, 0.90, title, color="#FFFFFF", fontsize=11.5, fontweight="bold", va="center")
+
+        cols, rows = 7, 5
+        cw, ch = 0.118, 0.132
+        x0, y0 = 0.06, 0.68
+        for i in range(35):
+            d = start + timedelta(days=i)
+            key = d.isoformat()
+            val = daily_pnl.get(key)
+            r_i, c_i = divmod(i, cols)
+            x = x0 + c_i * (cw + 0.01)
+            y = y0 - r_i * (ch + 0.012)
+            if val is None:
+                bg, fg = "#161B22", "#6E7681"
+            elif val > 0 and (daily_target <= 0 or val >= daily_target):
+                bg, fg = "#238636", "#FFFFFF"
+            elif val > 0:
+                bg, fg = "#133A22", "#7EE787"
+            elif val < 0:
+                bg, fg = "#8E1F27", "#FFDCD7"
+            else:
+                bg, fg = "#21262D", "#C9D1D9"
+            ax.add_patch(FancyBboxPatch((x, y), cw, ch, boxstyle="round,pad=0.004,rounding_size=0.012", facecolor=bg, edgecolor="#30363D", linewidth=0.6))
+            ax.text(x + cw / 2, y + ch * 0.60, d.strftime("%d.%m"), color=fg, fontsize=6.6, ha="center", va="center")
+            if val is not None:
+                ax.text(x + cw / 2, y + ch * 0.28, f"{val:+.0f}", color=fg, fontsize=6.9, fontweight="bold", ha="center", va="center")
+
+        # Legend
+        ax.text(0.04, 0.055, "■ Ціль/великий +   ■ Малий +   ■ Мінус   ■ Без торгів", color="#8B949E", fontsize=7.6, va="center")
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", facecolor="#0B0F14", dpi=160)
+        buf.seek(0)
+        buf.name = "discipline_heatmap.png"
+        return buf
+    except Exception as e:
+        logger.warning(f"render_discipline_heatmap_png error: {e}")
         return None

@@ -154,17 +154,33 @@ class MetaFilter:
         y_oos = y[split:]
         selected = probs >= self.min_prob
         sel_count = int(selected.sum())
+        sel_wins = int(y_oos[selected].sum()) if sel_count > 0 else 0
         base_wr = float(y_oos.mean()) if len(y_oos) else 0.0
-        oos_wr = float(y_oos[selected].mean()) if sel_count >= 10 else base_wr
+        oos_wr = (sel_wins / sel_count) if sel_count > 0 else base_wr
+        # Wilson 95% lower bound (prevents ~45% false activation on random noise)
+        if sel_count > 0:
+            z = 1.96
+            denom = 1.0 + z * z / sel_count
+            center = oos_wr + z * z / (2.0 * sel_count)
+            spread = z * ((oos_wr * (1.0 - oos_wr) / sel_count + z * z / (4.0 * sel_count * sel_count)) ** 0.5)
+            wlb = max(0.0, (center - spread) / denom)
+        else:
+            wlb = 0.0
         info["oos_wr"] = round(oos_wr * 100.0, 1)
+        info["oos_wilson_lb"] = round(wlb * 100.0, 1)
+        info["oos_selected"] = sel_count
 
-        if sel_count >= 10 and oos_wr >= max(break_even, base_wr):
+        # Hysteresis: stricter to turn ON, slightly softer to stay ON (no flip-flop)
+        was_active = self._model is not None
+        min_sel = 25 if was_active else 40
+        lb_floor = (break_even - 0.02) if was_active else break_even
+        if sel_count >= min_sel and wlb >= lb_floor and oos_wr >= base_wr:
             self._model = fit_logreg(X, y)
             info["active"] = True
-            info["reason"] = "OK"
+            info["reason"] = f"OK (n={sel_count}, LB={wlb*100:.1f}%)"
         else:
             self._model = None
-            info["reason"] = "OOS не перевершив baseline"
+            info["reason"] = f"недостатній OOS (n={sel_count}/{min_sel}, LB={wlb*100:.1f}%)"
         self._info = info
 
     def evaluate(self, cand: dict, hour_utc: int, break_even: float = 0.5405) -> tuple:

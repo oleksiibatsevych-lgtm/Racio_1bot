@@ -28,6 +28,8 @@ import db_reset
 import manual_queue
 import sr_levels
 import chart_generator
+import channels_patterns as cp
+import v20_features as v20
 import journal_manager
 import tick_candles
 from ai_advisor import ai_advisor_instance
@@ -342,7 +344,7 @@ def _tfs_60m():
 def is_allowed(user_id, chat_id=None):
     """Якщо задано ADMIN_IDS або ALLOWED_CHAT_IDS — бот працює лише для них."""
     if not ADMIN_IDS and not ALLOWED_CHAT_IDS:
-        return True
+        return bool(ALLOW_OPEN_ADMIN)
     return user_id in ADMIN_IDS or user_id in ALLOWED_CHAT_IDS or chat_id in ALLOWED_CHAT_IDS
 
 
@@ -753,12 +755,13 @@ _PRE_ALERT_TS = {}
 JOURNAL_INPUT_STATE = {}
 
 
-def _send_signal_chart_async(chat_id, pair_name, df, direction=None, entry_price=None, sr_plan=None, tf_label="5M", subtitle="", reply_to_message_id=None):
+def _send_signal_chart_async(chat_id, pair_name, df, direction=None, entry_price=None, sr_plan=None, tf_label="5M", subtitle="", reply_to_message_id=None, poc_price=None, tf_lights=None, channel=None):
     def _worker():
         try:
             buf = chart_generator.render_signal_chart(
                 pair_name=pair_name, df=df, direction=direction,
                 entry_price=entry_price, sr_plan=sr_plan, tf_label=tf_label, subtitle=subtitle,
+                poc_price=poc_price, tf_lights=tf_lights, channel=channel,
             )
             if buf:
                 cap = f"📊 <b>{html.escape(pair_name)}</b> · {html.escape(tf_label)}"
@@ -803,6 +806,15 @@ def journal_ramp_keyboard(cur_bal: float = 0.0, has_active: bool = False) -> Inl
     rows = []
     if has_active:
         rows.append([InlineKeyboardButton("📋 Мій активний план (відмітити дні)", callback_data="jrn|ramp_show")])
+        rows.append([
+            InlineKeyboardButton("📊 Статистика розгону", callback_data="jrn|ramp_stats"),
+            InlineKeyboardButton("🔄 Оновити план", callback_data="jrn|ramp_custom"),
+        ])
+    rows.append([
+        InlineKeyboardButton("⚔️ Бот vs Я", callback_data="jrn|bvm"),
+        InlineKeyboardButton("🟩 Дисципліна", callback_data="jrn|heatmap"),
+    ])
+    rows.append([InlineKeyboardButton("🧠 ШІ-аудит розгону", callback_data="v20|ai_audit")])
     rows += [
         [InlineKeyboardButton("✏️ Свій розрахунок (сума / ціль / дні)", callback_data="jrn|ramp_custom")],
         [InlineKeyboardButton("100 → 500 (14д)", callback_data="jrn|ramp_p|100|500|14"), InlineKeyboardButton("500 → 2 500 (14д)", callback_data="jrn|ramp_p|500|2500|14")],
@@ -857,6 +869,9 @@ def _send_ramp_plan(chat_id: int, start_b: float, target_b: float, days: int, cu
         plan = journal_manager.calculate_ramp_plan(start_b, target_b, days)
         plan["done_days"] = []
         plan["currency"] = currency
+        _prev_p = database.get_ramp_plan(chat_id) or {}
+        plan.setdefault("started_at", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
+        plan["cycle_id"] = int(_prev_p.get("cycle_id") or 0) + 1
         database.save_ramp_plan(chat_id, plan)
         _send_ramp_plan_obj(chat_id, plan, currency=currency)
     except Exception as e:
@@ -1107,6 +1122,8 @@ def _news_block(pair_name, rt):
 def analyze_single_pair(chat_id, pair_name, ticker_finnhub, auto_mode=False, status_msg_id=None):
     try:
         rt = _get_runtime_settings()
+        if auto_mode and v20.is_pair_ai_muted(database, pair_name):
+            return False
         if _news_block(pair_name, rt)[0]:
             return False
         yahoo = normalize_yahoo_ticker(ticker_finnhub, pair_name)
@@ -1375,6 +1392,7 @@ def full_backtest_keyboard(rt=None):
         [InlineKeyboardButton(f"• {d} •" if d == cur else d, callback_data=f"fbt_delay|{d}") for d in BT_DELAYS],
         [InlineKeyboardButton(f"📅 Глибина: {rt['bt_days']}д (змінити)", callback_data="settings|lab")],
         [InlineKeyboardButton("▶️ Запустити повний бектест", callback_data="fbt_run")],
+        [InlineKeyboardButton("🧪 Бектест V20 (11 + 8 Канали/Фігури)", callback_data="fbt_v20")],
         [InlineKeyboardButton(("✅ " if rt["approved_only"] else "❌ ") + f"Лише перевірені ({len(_approved_info()['items'])})", callback_data="tgl|approved_only")],
         [InlineKeyboardButton(f"🎯 Застосувати ТОП-сегменти ({len(_approved_info()['items'])})", callback_data="apply_approved")],
         [InlineKeyboardButton("🏠 Меню", callback_data="main_menu")],
@@ -1427,6 +1445,7 @@ def lab_settings_keyboard(rt=None):
             InlineKeyboardButton(("• 180д •" if days == 180 else "180д"), callback_data="set_bt_days|180"),
         ],
         [InlineKeyboardButton("▶️ Запустити повний бектест", callback_data="fbt_run")],
+        [InlineKeyboardButton("🧪 Бектест V20 (11 + 8 Канали/Фігури)", callback_data="fbt_v20")],
         [InlineKeyboardButton("⬅️ Назад до налаштувань", callback_data="settings|main")],
     ])
 
@@ -2143,8 +2162,13 @@ def handle_export_command(update, context):
     update.effective_message.reply_document(document=io.BytesIO(buffer.getvalue().encode("utf-8-sig")), filename="signals_export.csv")
 
 
-def _full_backtest_job(rt: dict) -> dict:
+def _full_backtest_job(rt: dict, include_cp: bool = False) -> dict:
     status = dict(strategies_status)
+    if include_cp:
+        for _k in cp.CORE_11_STRATEGIES:
+            status[_k] = True
+        for _k in cp.CP_META:
+            status[_k] = True
     enabled = [k for k in STRATEGIES_META if status.get(k, False) or k in ("REV_RSI14", "REV_BB3", "REV_RSI7")]
     disabled = [[pair, key] for pair in PAIRS_MAP for key in enabled if not database.get_pair_strategy_status(pair, key)]
     cfg = {key: rt[key] for key in (
@@ -2155,7 +2179,7 @@ def _full_backtest_job(rt: dict) -> dict:
     return {"cfg": cfg, "days": rt["bt_days"], "disabled": disabled}
 
 
-def _full_backtest_worker(chat_id, status_msg_id, rt):
+def _full_backtest_worker(chat_id, status_msg_id, rt, include_cp=False):
     global _LAB_RUNNING
 
     def progress(text):
@@ -2168,7 +2192,7 @@ def _full_backtest_worker(chat_id, status_msg_id, rt):
         folder = Path(__file__).resolve().parent
         with tempfile.TemporaryDirectory() as tmp:
             job_path, out_path = Path(tmp) / "job.json", Path(tmp) / "result.json"
-            job_path.write_text(json.dumps(_full_backtest_job(rt), ensure_ascii=False), encoding="utf-8")
+            job_path.write_text(json.dumps(_full_backtest_job(rt, include_cp=include_cp), ensure_ascii=False), encoding="utf-8")
             proc = subprocess.Popen(
                 [sys.executable, str(folder / "pipeline_backtest.py"), str(job_path), str(out_path)],
                 cwd=str(folder), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
@@ -2237,7 +2261,7 @@ def _full_backtest_worker(chat_id, status_msg_id, rt):
             _LAB_RUNNING = False
 
 
-def _run_full_backtest_async(chat_id):
+def _run_full_backtest_async(chat_id, include_cp=False):
     global _LAB_RUNNING
     with _LAB_LOCK:
         if _LAB_RUNNING:
@@ -2506,7 +2530,7 @@ def handle_callback(update, context):
         "stats_clear_ask", "stats_clear_confirm", "db_reset_ask", "db_reset_confirm",
         "autodis_list", "autodis_en", "mute1h", "settings", "set_wr", "set_prune", "set_mintr",
         "set_bt_src", "set_bt_days", "set_conf", "set_cmod", "set_emod", "set_news", "set_tz", "set_minconf", "tog_sr_near",
-        "tgl", "set_queue", "fbt_menu", "fbt_delay", "fbt_run", "del_menu", "del_pruned_ask", "del_pruned_confirm",
+        "tgl", "set_queue", "fbt_menu", "fbt_delay", "fbt_run", "fbt_v20", "v20", "del_menu", "del_pruned_ask", "del_pruned_confirm",
         "del_one", "del_one_ok", "del_restore_ask", "del_restore_confirm", "review",
         "set_preset", "set_as_sched", "set_as_off", "set_cd", "radar_ai", "tog_ai_mode",
     ):
@@ -2670,7 +2694,11 @@ def handle_callback(update, context):
                     _safe_edit(query, f"❌ Помилка застосування: {html.escape(str(e)[:120])}", parse_mode="HTML", reply_markup=full_backtest_keyboard())
             threading.Thread(target=_apply_worker, daemon=True).start()
         elif action == "fbt_run":
-            _run_full_backtest_async(query.message.chat_id)
+            _run_full_backtest_async(query.message.chat_id, include_cp=False)
+        elif action == "fbt_v20":
+            _run_full_backtest_async(query.message.chat_id, include_cp=True)
+        elif action == "v20":
+            _handle_v20_callback(query, parts, query.message.chat_id)
         elif action == "set_queue" and len(parts) == 2 and parts[1] in ("0", "5", "15"):
             database.set_bot_setting("queue_wait", parts[1])
             if parts[1] == "0":
@@ -2926,6 +2954,7 @@ def main():
     start_auto_scanner_loop()
     start_daily_report_loop()
     start_journal_reminder_loop()
+    start_v20_alerts_loop()
     bot.delete_webhook(drop_pending_updates=True)
     updater = Updater(token=token, use_context=True)
     updater.dispatcher.add_handler(TypeHandler(Update, access_gate), group=-1)
@@ -2936,6 +2965,7 @@ def main():
     updater.dispatcher.add_handler(CommandHandler("health", handle_health_command))
     updater.dispatcher.add_handler(CommandHandler("backtest", handle_backtest_command))
     updater.dispatcher.add_handler(CommandHandler("export", handle_export_command))
+    updater.dispatcher.add_handler(CommandHandler("v20", handle_v20_command))
     updater.dispatcher.add_handler(MessageHandler(Filters.text & ~Filters.command, handle_message))
     updater.dispatcher.add_handler(MessageHandler(Filters.photo, handle_photo))
     updater.dispatcher.add_handler(MessageHandler(Filters.document, handle_document))
@@ -2945,6 +2975,291 @@ def main():
         updater.idle()
     finally:
         stop_finnhub_ws()
+
+
+
+
+# ===========================================================================
+# V20 FEATURES: Passport, Currency Strength, Channels/Patterns, News Alerts
+# ===========================================================================
+def _v20_menu_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🗺 Паспорт дня", callback_data="v20|passport"),
+            InlineKeyboardButton("💪 Сила валют", callback_data="v20|strength"),
+        ],
+        [
+            InlineKeyboardButton("📐 Канали / Фігури", callback_data="v20|patterns"),
+            InlineKeyboardButton("🧪 Бектест V20 (11+8)", callback_data="fbt_v20"),
+        ],
+        [
+            InlineKeyboardButton("📊 Статистика розгону", callback_data="jrn|ramp_stats"),
+            InlineKeyboardButton("⚔️ Бот vs Я", callback_data="jrn|bvm"),
+        ],
+        [
+            InlineKeyboardButton("🟩 Календар дисципліни", callback_data="jrn|heatmap"),
+            InlineKeyboardButton("🧠 ШІ-аудит розгону", callback_data="v20|ai_audit"),
+        ],
+        [InlineKeyboardButton("♻️ Увімкнути всі авто-вимкнені пари", callback_data="v20|mute_reset")],
+    ])
+
+
+def _fetch_frames_for_pair(pair_name: str):
+    ticker = PAIRS_MAP[pair_name]
+    yahoo = normalize_yahoo_ticker(ticker, pair_name)
+    df_5m = fetch_5m(ticker, yahoo)
+    return build_mtf_frames(ticker, yahoo, df_5m, include_all_tfs=True)
+
+
+def _send_day_passport(chat_id):
+    def _w():
+        try:
+            bot.send_message(chat_id=chat_id, text="🗺 Збираю Паспорт дня та стан 21 пари...")
+            pair_states = {}
+            for p in PAIRS_MAP:
+                try:
+                    fr = _fetch_frames_for_pair(p)
+                    pair_states[p] = v20.classify_pair_regime(fr.get("5m"), fr.get("15m"))
+                except Exception:
+                    pair_states[p] = "FLAT"
+            news_txt = []
+            try:
+                ev_list = get_upcoming_news(None, hours=12) or []
+                for ev in ev_list[:5]:
+                    if isinstance(ev, dict):
+                        news_txt.append(f"{ev.get('currency', '')} {ev.get('title', '')}".strip())
+            except Exception:
+                pass
+            macro = cp.get_macro_barometer()
+            ai_res = ai_advisor_instance.build_morning_day_map(pair_states, news_txt, macro.get("label", ""))
+            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            muted = sorted(set(ai_res.get("mute_pairs") or []))
+            state_obj = {
+                "date": today,
+                "summary": ai_res.get("summary", ""),
+                "muted_pairs": muted,
+                "pair_states": pair_states,
+                "macro_label": macro.get("label", ""),
+            }
+            v20.save_ai_day_map(database, state_obj)
+            # Ramp progress
+            ramp_prog = (0, 0, 0.0)
+            try:
+                ap = database.get_ramp_plan(chat_id)
+                if isinstance(ap, dict) and ap.get("days"):
+                    d_done = len(ap.get("done_days") or [])
+                    d_tot = int(ap["days"])
+                    ramp_prog = (d_done, d_tot, d_done / max(1, d_tot) * 100.0)
+            except Exception:
+                pass
+            active_cnt = sum(1 for k in STRATEGIES_META if strategies_status.get(k, False))
+            buf = chart_generator.render_day_passport_png(
+                date_label=today, pair_states=pair_states, muted_pairs=set(muted),
+                macro_label=macro.get("label", "Нейтральний фон"), ramp_progress=ramp_prog,
+                news_items=news_txt, active_strats_count=active_cnt,
+            )
+            kb_rows = []
+            for p in muted[:8]:
+                kb_rows.append([InlineKeyboardButton(f"▶️ Увімкнути {p} вручну", callback_data=f"v20|mute|{p}")])
+            kb_rows.append([InlineKeyboardButton("♻️ Увімкнути всі", callback_data="v20|mute_reset")])
+            kb = InlineKeyboardMarkup(kb_rows)
+            cap = f"🗺 <b>ПАСПОРТ ДНЯ ({today})</b>\n{html.escape(ai_res.get('summary', ''))}"
+            if buf:
+                bot.send_photo(chat_id=chat_id, photo=buf, caption=cap[:1000], parse_mode="HTML", reply_markup=kb)
+            else:
+                bot.send_message(chat_id=chat_id, text=cap, parse_mode="HTML", reply_markup=kb)
+        except Exception as e:
+            bot.send_message(chat_id=chat_id, text=f"❌ Помилка Паспорта дня: {html.escape(str(e)[:150])}", parse_mode="HTML")
+    threading.Thread(target=_w, daemon=True).start()
+
+
+def _send_currency_strength(chat_id):
+    def _w():
+        try:
+            bot.send_message(chat_id=chat_id, text="💪 Рахую силу 7 валют (5m / 15m / 1h)...")
+            frames_map = {}
+            for p in PAIRS_MAP:
+                try:
+                    frames_map[p] = _fetch_frames_for_pair(p)
+                except Exception:
+                    continue
+            mat = cp.compute_currency_strength(frames_map)
+            buf = chart_generator.render_currency_strength_png(mat)
+            if buf:
+                bot.send_photo(chat_id=chat_id, photo=buf, caption="💪 <b>Карта сили валют (5M / 15M / 1H)</b>", parse_mode="HTML")
+            else:
+                bot.send_message(chat_id=chat_id, text="⚠️ Не вдалося побудувати карту сили валют.")
+        except Exception as e:
+            bot.send_message(chat_id=chat_id, text=f"❌ Помилка: {html.escape(str(e)[:150])}", parse_mode="HTML")
+    threading.Thread(target=_w, daemon=True).start()
+
+
+def _send_patterns_scan(chat_id):
+    def _w():
+        try:
+            bot.send_message(chat_id=chat_id, text="📐 Сканую 21 пару на канали, фігури та розтягнення...")
+            hits_ch, hits_pat, hits_str = [], [], []
+            for p in PAIRS_MAP:
+                try:
+                    fr = _fetch_frames_for_pair(p)
+                    df15 = fr.get("15m")
+                    df5 = fr.get("5m")
+                    ch = cp.analyze_channel(df15)
+                    if ch and ch.get("confirmed"):
+                        tag = "⚠️ недохід" if ch.get("undershoot") else ("🔥 ВХІД" if ch.get("signal") else "очікування")
+                        hits_ch.append(f"• <b>{p}</b>: {ch['type']} ({ch['top_touches']}+{ch['bot_touches']}) · {tag}")
+                    pat = cp.detect_latest_pattern(df15)
+                    if pat:
+                        hits_pat.append(f"• <b>{p}</b>: <b>{html.escape(pat['name'])}</b> ({pat['direction']}) — {html.escape(pat['reason'])}")
+                    st = cp.detect_stretch_anomaly(p, df5)
+                    if st:
+                        hits_str.append(f"• <b>{p}</b>: {st['move5_atr']:+.1f} ATR / {st['streak']} свічок → {st['hint']}")
+                except Exception:
+                    continue
+            lines = ["📐 <b>СКРИНЕР КАНАЛІВ, ФІГУР ТА РОЗТЯГНЕНЬ</b>"]
+            lines.append("\n<b>Канали (15M):</b>")
+            lines.extend(hits_ch[:10] if hits_ch else ["• Підтверджених каналів (4+ торкань) зараз немає."])
+            lines.append("\n<b>Графічні фігури (15M):</b>")
+            lines.extend(hits_pat[:8] if hits_pat else ["• Активних пробоїв фігур зараз немає."])
+            lines.append("\n<b>Аномальні розтягнення (5M):</b>")
+            lines.extend(hits_str[:8] if hits_str else ["• Екстремальних серій зараз немає."])
+            bot.send_message(chat_id=chat_id, text="\n".join(lines), parse_mode="HTML")
+        except Exception as e:
+            bot.send_message(chat_id=chat_id, text=f"❌ Помилка скану: {html.escape(str(e)[:150])}", parse_mode="HTML")
+    threading.Thread(target=_w, daemon=True).start()
+
+
+def _send_ramp_cycle_stats(chat_id):
+    try:
+        plan = database.get_ramp_plan(chat_id)
+        if not isinstance(plan, dict) or not plan.get("rows"):
+            bot.send_message(chat_id=chat_id, text="⚠️ Активного плану розгону ще немає. Створіть його в меню «🚀 План розгону».")
+            return
+        trades = database.get_journal_trades(chat_id)
+        stats = journal_manager.compute_ramp_cycle_stats(trades, plan)
+        cur = str((database.get_journal_settings(chat_id)).get("currency") or "")
+        bot.send_message(chat_id=chat_id, text=journal_manager.format_ramp_cycle_report(stats, plan, currency=cur), parse_mode="HTML")
+    except Exception as e:
+        bot.send_message(chat_id=chat_id, text=f"⚠️ Помилка статистики розгону: {html.escape(str(e)[:140])}", parse_mode="HTML")
+
+
+def _send_bvm_stats(chat_id):
+    try:
+        trades = database.get_journal_trades(chat_id)
+        sigs = database.get_recent_closed_signals(limit=500)
+        bvm = journal_manager.compare_bot_vs_manual(trades, sigs)
+        cur = str((database.get_journal_settings(chat_id)).get("currency") or "")
+        bot.send_message(chat_id=chat_id, text=v20.format_bvm_report(bvm, currency=cur), parse_mode="HTML")
+    except Exception as e:
+        bot.send_message(chat_id=chat_id, text=f"⚠️ Помилка звіту Бот vs Я: {html.escape(str(e)[:140])}", parse_mode="HTML")
+
+
+def _send_discipline_heatmap(chat_id):
+    try:
+        trades = database.get_journal_trades(chat_id)
+        dmap = journal_manager.get_daily_pnl_map(trades)
+        plan = database.get_ramp_plan(chat_id)
+        tgt = float(plan["rows"][0]["profit"]) if (isinstance(plan, dict) and plan.get("rows")) else 0.0
+        buf = chart_generator.render_discipline_heatmap_png(dmap, daily_target=tgt)
+        if buf:
+            bot.send_photo(chat_id=chat_id, photo=buf, caption="🟩 <b>Календар дисципліни (35 днів)</b>", parse_mode="HTML")
+        else:
+            bot.send_message(chat_id=chat_id, text="⚠️ Немає угод у Щоденнику для побудови календаря.")
+    except Exception as e:
+        bot.send_message(chat_id=chat_id, text=f"⚠️ Помилка календаря: {html.escape(str(e)[:140])}", parse_mode="HTML")
+
+
+def _handle_v20_callback(query, parts, chat_id):
+    sub = parts[1] if len(parts) > 1 else "menu"
+    if sub == "menu":
+        bot.send_message(chat_id=chat_id, text="🚀 <b>Меню V20</b> — Паспорт дня, Сила валют, Канали/Фігури та аналітика:", parse_mode="HTML", reply_markup=_v20_menu_keyboard())
+    elif sub == "passport":
+        _send_day_passport(chat_id)
+    elif sub == "strength":
+        _send_currency_strength(chat_id)
+    elif sub == "patterns":
+        _send_patterns_scan(chat_id)
+    elif sub == "mute_reset":
+        v20.reset_ai_mutes(database)
+        bot.send_message(chat_id=chat_id, text="♻️ Усі авто-вимкнені пари знову активні.")
+    elif sub == "mute" and len(parts) > 2:
+        p = parts[2]
+        now_muted, _ = v20.toggle_pair_ai_mute(database, p)
+        txt = f"⛔ {p} поставлено на паузу (день)." if now_muted else f"▶️ {p} увімкнено вручну!"
+        bot.send_message(chat_id=chat_id, text=txt)
+    elif sub == "why" and len(parts) > 2:
+        p = parts[2]
+        def _ww():
+            try:
+                fr = _fetch_frames_for_pair(p)
+                rt = _get_runtime_settings()
+                reg = v20.classify_pair_regime(fr.get("5m"), fr.get("15m"))
+                muted = v20.is_pair_ai_muted(database, p)
+                nb, nr = _news_block(p, rt)
+                ch = cp.analyze_channel(fr.get("15m"))
+                pat = cp.detect_latest_pattern(fr.get("15m"))
+                px = float(fr["5m"]["close"].iloc[-1]) if fr.get("5m") is not None and not fr["5m"].empty else None
+                rl = cp.analyze_round_level_confluence(p, px, None, ch["adx"] if ch else None, ch)
+                raw_c = generate_candidates(p, fr, datetime.now(timezone.utc), dict(strategies_status), pair_enabled=database.get_pair_strategy_status)
+                votes = [f"{c['strategy']} ({c['signal']})" for c in (raw_c or [])]
+                txt = v20.format_why_no_signal(p, reg, muted, (nr if nb else None), ch, pat, rl, votes, rt["min_confidence"], rt["conflict_mode"])
+                bot.send_message(chat_id=chat_id, text=txt, parse_mode="HTML")
+            except Exception as e:
+                bot.send_message(chat_id=chat_id, text=f"❌ Помилка діагностики: {html.escape(str(e)[:120])}", parse_mode="HTML")
+        threading.Thread(target=_ww, daemon=True).start()
+    elif sub == "bt30" and len(parts) > 3:
+        p, sk = parts[2], parts[3]
+        def _wb():
+            try:
+                from market_data import download_dukascopy_chunked
+                df1m = download_dukascopy_chunked(p, days=30)
+                res = v20.run_pair_quick_bt(p, df1m, sk)
+                bot.send_message(chat_id=chat_id, text=v20.format_quick_bt(res), parse_mode="HTML")
+            except Exception as e:
+                bot.send_message(chat_id=chat_id, text=f"❌ Помилка 30д зрізу: {html.escape(str(e)[:120])}", parse_mode="HTML")
+        threading.Thread(target=_wb, daemon=True).start()
+    elif sub == "ai_audit":
+        def _wa():
+            try:
+                plan = database.get_ramp_plan(chat_id) or {}
+                trades = database.get_journal_trades(chat_id)
+                sigs = database.get_recent_closed_signals(limit=500)
+                st = journal_manager.compute_ramp_cycle_stats(trades, plan or {})
+                bvm = journal_manager.compare_bot_vs_manual(trades, sigs)
+                txt = ai_advisor_instance.audit_journal_cycle(st, bvm)
+                bot.send_message(chat_id=chat_id, text=f"🧠 <b>ШІ-АУДИТ РОЗГОНУ</b>\n{html.escape(txt)}", parse_mode="HTML")
+            except Exception as e:
+                bot.send_message(chat_id=chat_id, text=f"⚠️ {html.escape(str(e)[:140])}", parse_mode="HTML")
+        threading.Thread(target=_wa, daemon=True).start()
+
+
+def handle_v20_command(update, context):
+    if not is_allowed(update.effective_chat.id, update.effective_user.id):
+        return
+    update.effective_message.reply_text(
+        "🚀 <b>Меню V20</b> — Паспорт дня, Сила валют, Канали/Фігури, Бектест V20 та аналітика:",
+        parse_mode="HTML", reply_markup=_v20_menu_keyboard(),
+    )
+
+
+def start_v20_alerts_loop():
+    """Proactive high-impact news alerts (15-30 min ahead) & live rolling WR monitor."""
+    def _loop():
+        while True:
+            try:
+                chats = list(AUTO_SCAN_CHATS) or list(ALLOWED_CHAT_IDS) or list(ADMIN_IDS)
+                if chats:
+                    alerts = v20.check_upcoming_news_alerts(get_upcoming_news, list(PAIRS_MAP.keys()), database_mod=database)
+                    for msg in alerts:
+                        for cid in chats:
+                            try:
+                                bot.send_message(chat_id=cid, text=msg, parse_mode="HTML")
+                            except Exception:
+                                pass
+            except Exception as e:
+                logger.debug(f"V20 alerts loop error: {e}")
+            time.sleep(300)
+    threading.Thread(target=_loop, daemon=True).start()
 
 
 if __name__ == "__main__":

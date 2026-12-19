@@ -627,3 +627,154 @@ def format_ramp_plan_text(plan: dict, currency: str = "") -> str:
         "<i>Кожен наступний день дає більший абсолютний профіт, при меншому % ризику.</i>",
     ]
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# V20: Separate Ramp-Cycle Statistics, Bot-vs-Manual Split & Discipline Map
+# ---------------------------------------------------------------------------
+def get_daily_pnl_map(trades: list[dict]) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for t in trades or []:
+        dt = _to_naive_dt(t.get("close_time") or t.get("open_time"))
+        if dt is None:
+            continue
+        k = dt.strftime("%Y-%m-%d")
+        out[k] = round(out.get(k, 0.0) + float(t.get("profit") or 0.0), 2)
+    return out
+
+
+def compute_ramp_cycle_stats(trades: list[dict], plan: dict) -> dict:
+    """Compute statistics strictly for trades inside the current ramp cycle."""
+    started_raw = plan.get("started_at")
+    started_dt = _parse_dt(started_raw) if started_raw else None
+    started_naive = _to_naive_dt(started_dt) if started_dt else None
+    scoped = []
+    for t in trades or []:
+        tdt = _to_naive_dt(t.get("open_time") or t.get("close_time"))
+        if started_naive is not None and tdt is not None and tdt < started_naive:
+            continue
+        scoped.append(t)
+
+    total = len(scoped)
+    wins = sum(1 for t in scoped if float(t.get("profit") or 0.0) > 0)
+    losses = sum(1 for t in scoped if float(t.get("profit") or 0.0) < 0)
+    gross_win = sum(float(t.get("profit") or 0.0) for t in scoped if float(t.get("profit") or 0.0) > 0)
+    gross_loss = abs(sum(float(t.get("profit") or 0.0) for t in scoped if float(t.get("profit") or 0.0) < 0))
+    net_pnl = sum(float(t.get("profit") or 0.0) for t in scoped)
+    pf = (gross_win / gross_loss) if gross_loss > 0 else (99.0 if gross_win > 0 else 0.0)
+    wr = (wins / (wins + losses) * 100.0) if (wins + losses) > 0 else 0.0
+
+    # Max consecutive losses
+    cur_l = 0
+    max_l = 0
+    for t in sorted(scoped, key=lambda x: _to_naive_dt(x.get("close_time") or x.get("open_time")) or _to_naive_dt("2000-01-01")):
+        p = float(t.get("profit") or 0.0)
+        if p < 0:
+            cur_l += 1
+            if cur_l > max_l:
+                max_l = cur_l
+        elif p > 0:
+            cur_l = 0
+
+    daily = get_daily_pnl_map(scoped)
+    best_day = max(daily.items(), key=lambda x: x[1]) if daily else None
+    worst_day = min(daily.items(), key=lambda x: x[1]) if daily else None
+    start_b = float(plan.get("start") or 0.0)
+    target_b = float(plan.get("target") or plan.get("end") or 0.0)
+    cur_bal = start_b + net_pnl
+    remaining = max(0.0, target_b - cur_bal)
+    avg_daily = (net_pnl / len(daily)) if daily else 0.0
+    est_days_left = (remaining / avg_daily) if avg_daily > 0 else None
+    done_days = len(plan.get("done_days") or plan.get("completed_days") or [])
+    planned_profit = sum(float(r.get("profit") or 0.0) for r in (plan.get("rows") or [])[: max(1, done_days)]) if done_days > 0 else 0.0
+
+    return {
+        "cycle_id": plan.get("cycle_id", 1),
+        "started_at": started_raw or "—",
+        "total": total,
+        "wins": wins,
+        "losses": losses,
+        "wr": round(wr, 1),
+        "net_pnl": round(net_pnl, 2),
+        "pf": round(pf, 2),
+        "max_loss_streak": max_l,
+        "days_traded": len(daily),
+        "best_day": best_day,
+        "worst_day": worst_day,
+        "current_balance": round(cur_bal, 2),
+        "remaining": round(remaining, 2),
+        "avg_daily_pnl": round(avg_daily, 2),
+        "est_days_left": round(est_days_left, 1) if est_days_left is not None else None,
+        "planned_profit_so_far": round(planned_profit, 2),
+        "delta_vs_plan": round(net_pnl - planned_profit, 2) if done_days > 0 else round(net_pnl, 2),
+        "daily_map": daily,
+    }
+
+
+def format_ramp_cycle_report(stats: dict, plan: dict, currency: str = "") -> str:
+    cur = f" {html.escape(currency)}" if currency else ""
+    lines = [
+        f"📊 <b>СТАТИСТИКА РОЗГОНУ (Цикл #{stats['cycle_id']})</b>",
+        f"Старт: <code>{html.escape(str(stats['started_at'])[:10])}</code> · Днів у торгівлі: <b>{stats['days_traded']}</b>",
+        f"Угод: <b>{stats['total']}</b> ({stats['wins']}W / {stats['losses']}L) · WR: <b>{stats['wr']:.1f}%</b> · PF: <b>{stats['pf']:.2f}</b>",
+        f"PnL циклу: <b>{stats['net_pnl']:+,.2f}{cur}</b> · Баланс: <b>{stats['current_balance']:,.2f}{cur}</b>",
+        f"До цілі ({_fmt_num(float(plan.get('target') or plan.get('end') or 0))}{cur}): <b>{_fmt_num(stats['remaining'])}{cur}</b>",
+    ]
+    if stats["est_days_left"] is not None:
+        lines.append(f"Прогноз за поточним темпом: <b>~{stats['est_days_left']:.1f} торг. дн.</b>")
+    if stats["best_day"]:
+        lines.append(f"Найкращий день: <b>{stats['best_day'][0]}</b> ({stats['best_day'][1]:+.2f}{cur})")
+    if stats["worst_day"]:
+        lines.append(f"Найгірший день: <b>{stats['worst_day'][0]}</b> ({stats['worst_day'][1]:+.2f}{cur})")
+    lines.append(f"Макс. серія мінусів: <b>{stats['max_loss_streak']}</b>")
+    return "\n".join(lines)
+
+
+def _norm_asset(raw: str) -> str:
+    s = str(raw or "").upper().replace("OANDA:", "").replace("IC MARKETS:", "").replace("-OTC", "").replace(" OTC", "").replace("_", "/").strip()
+    if len(s) == 6 and "/" not in s:
+        return f"{s[:3]}/{s[3:]}"
+    return s
+
+
+def compare_bot_vs_manual(trades: list[dict], bot_signals: list[dict], tolerance_sec: int = 240) -> dict:
+    """Split broker trades into Bot-assisted vs Manual by matching (pair, dir, time)."""
+    sig_index: dict[tuple[str, str], list] = {}
+    for s in bot_signals or []:
+        pair = _norm_asset(s.get("ticker") or s.get("pair") or "")
+        d = str(s.get("signal_type") or s.get("direction") or "").upper()
+        if d in ("BUY", "UP", "ВГОРУ"):
+            d = "CALL"
+        elif d in ("SELL", "DOWN", "ВНИЗ"):
+            d = "PUT"
+        dt = _to_naive_dt(s.get("created_at") or s.get("timestamp"))
+        if pair and d in ("CALL", "PUT") and dt is not None:
+            sig_index.setdefault((pair, d), []).append(dt)
+
+    bot_t, man_t = [], []
+    for t in trades or []:
+        pair = _norm_asset(t.get("asset") or t.get("ticker") or "")
+        d_raw = str(t.get("direction") or "").upper()
+        if any(x in d_raw for x in ("CALL", "BUY", "UP", "ВЫШЕ", "ВГОРУ")):
+            d = "CALL"
+        elif any(x in d_raw for x in ("PUT", "SELL", "DOWN", "НИЖЕ", "ВНИЗ")):
+            d = "PUT"
+        else:
+            d = ""
+        tdt = _to_naive_dt(t.get("open_time") or t.get("close_time"))
+        matched = False
+        if pair and d and tdt is not None:
+            for sdt in sig_index.get((pair, d), []):
+                if abs((tdt - sdt).total_seconds()) <= tolerance_sec:
+                    matched = True
+                    break
+        (bot_t if matched else man_t).append(t)
+
+    def _agg(lst):
+        w = sum(1 for x in lst if float(x.get("profit") or 0.0) > 0)
+        l = sum(1 for x in lst if float(x.get("profit") or 0.0) < 0)
+        pnl = sum(float(x.get("profit") or 0.0) for x in lst)
+        wr = (w / (w + l) * 100.0) if (w + l) > 0 else 0.0
+        return {"total": len(lst), "wins": w, "losses": l, "wr": round(wr, 1), "pnl": round(pnl, 2)}
+
+    return {"bot": _agg(bot_t), "manual": _agg(man_t)}

@@ -346,4 +346,72 @@ class AIAdvisor:
         return self._generate_text(prompt, max_tokens=320)
 
 
+    def build_morning_day_map(self, pair_states: dict, news_items: list, macro_label: str = "") -> dict:
+        """Synthesize morning AI day map and return {'summary': str, 'mute_pairs': list[str]}."""
+        storm_pairs = sorted([p for p, st in (pair_states or {}).items() if str(st).upper() == "STORM"])
+        flat_pairs = sorted([p for p, st in (pair_states or {}).items() if str(st).upper() == "FLAT"])
+        trend_pairs = sorted([p for p, st in (pair_states or {}).items() if str(st).upper() == "TREND"])
+        # Default rule-based auto-mute: STORM pairs + pairs with high-impact news in nearest text
+        default_mute = list(storm_pairs)
+        summary_lines = [
+            f"Фон: {macro_label or 'Нейтральний'}",
+            f"• Флет ({len(flat_pairs)}): {', '.join(flat_pairs[:6]) or '—'} — підходять CLASSIC_FLAT_1M, VALUE_CH",
+            f"• Тренд ({len(trend_pairs)}): {', '.join(trend_pairs[:6]) or '—'} — підходять CLASSIC_TREND_5M, EMA_RIB_5M",
+            f"• Шторм / авто-пауза ({len(default_mute)}): {', '.join(default_mute) or 'немає'}",
+        ]
+        fallback = {"summary": "\n".join(summary_lines), "mute_pairs": default_mute}
+        if not self.api_key and not (self.openrouter_key and self.openrouter_model):
+            return fallback
+        try:
+            prompt = (
+                "Склади дуже коротку ранкову карту дня для FX-трейдера українською (до 5 коротких рядків, без води).\n"
+                f"Макрофон: {macro_label or 'Нейтральний'}\n"
+                f"Флет: {', '.join(flat_pairs) or 'немає'}\n"
+                f"Тренд: {', '.join(trend_pairs) or 'немає'}\n"
+                f"Шторм (авто-вимкнено): {', '.join(storm_pairs) or 'немає'}\n"
+                f"Важливі новини: {'; '.join(str(x) for x in (news_items or [])[:5]) or 'немає'}\n"
+                "Скажи, де краще шукати флет, де тренд, а які пари сьогодні краще пропустити."
+            )
+            res = self._generate_text(prompt, max_tokens=260)
+            if res and not res.startswith("⚠️"):
+                return {"summary": res.strip(), "mute_pairs": default_mute}
+        except Exception:
+            pass
+        return fallback
+
+    def explain_signal_brief(self, pair_name: str, strategy: str, direction: str, context_text: str = "") -> str:
+        """1-2 crisp sentences explaining signal context in plain Ukrainian."""
+        if not self.api_key and not (self.openrouter_key and self.openrouter_model):
+            return ""
+        try:
+            prompt = (
+                f"Поясни сигнал {pair_name} {direction} ({strategy}) у 1–2 короткі речення українською для трейдера.\n"
+                f"Контекст: {context_text}\n"
+                "Без обіцянок, лише суть: що зійшлося і на що звернути увагу."
+            )
+            res = self._generate_text(prompt, max_tokens=140)
+            if res and not res.startswith("⚠️"):
+                return res.strip()
+        except Exception:
+            pass
+        return ""
+
+    def audit_journal_cycle(self, cycle_stats: dict, bot_vs_manual: dict | None = None) -> str:
+        """Return 3 concise actionable takeaways from the current ramp cycle & journal."""
+        if not self.api_key and not (self.openrouter_key and self.openrouter_model):
+            return "⚠️ ШІ вимкнений (не задано GEMINI_API_KEY)."
+        bvm = bot_vs_manual or {}
+        b_info = bvm.get("bot") or {}
+        m_info = bvm.get("manual") or {}
+        prompt = (
+            "Зроби короткий жорсткий аудит циклу розгону українською — рівно 3 пункти по 1–2 речення, без води.\n"
+            f"Цикл: угод={cycle_stats.get('total')}, WR={cycle_stats.get('wr')}%, PnL={cycle_stats.get('net_pnl')}, "
+            f"PF={cycle_stats.get('pf')}, макс. серія мінусів={cycle_stats.get('max_loss_streak')}, "
+            f"найкращий день={cycle_stats.get('best_day')}, найгірший день={cycle_stats.get('worst_day')}.\n"
+            f"За сигналами бота: {b_info.get('total', 0)} уг., WR={b_info.get('wr', 0)}%, PnL={b_info.get('pnl', 0)}.\n"
+            f"Вручну: {m_info.get('total', 0)} уг., WR={m_info.get('wr', 0)}%, PnL={m_info.get('pnl', 0)}."
+        )
+        return self._generate_text(prompt, max_tokens=300)
+
+
 ai_advisor_instance = AIAdvisor()

@@ -22,6 +22,7 @@ from strategies_v8_channels import V8_CATEGORIES, V8_META, eval_v8_channel_strat
 from strategies_quant_v10 import V10_CATEGORIES, V10_META, eval_v10_strategy
 from strategies_cross_v10 import XPR_CATEGORIES, XPR_META, compute_cross_signals
 from strategies_bstart_v18 import BSTART_CATEGORIES, BSTART_META, eval_bstart_strategy
+from channels_patterns import CP_CATEGORIES, CP_META, evaluate_cp_series
 from trading_sessions import LONDON, NEW_YORK, is_killzone, session_allowed, session_name
 
 logger = logging.getLogger(__name__)
@@ -37,7 +38,7 @@ BASE_STRATEGY_CATEGORIES = {
     "SMC": "🏦 ICT / Smart Money",
     "PA": "🕯 Price Action (Свічки)",
 }
-_ALL_STRATEGY_CATEGORIES = {**BASE_STRATEGY_CATEGORIES, **EXTENDED_CATEGORIES, **EXTENDED_CATEGORIES_V2, **V3_CATEGORIES, **V4_CATEGORIES, **V6_CATEGORIES, **V7_CATEGORIES, **V8_CATEGORIES, **V10_CATEGORIES, **XPR_CATEGORIES, **BSTART_CATEGORIES}
+_ALL_STRATEGY_CATEGORIES = {**BASE_STRATEGY_CATEGORIES, **EXTENDED_CATEGORIES, **EXTENDED_CATEGORIES_V2, **V3_CATEGORIES, **V4_CATEGORIES, **V6_CATEGORIES, **V7_CATEGORIES, **V8_CATEGORIES, **V10_CATEGORIES, **XPR_CATEGORIES, **BSTART_CATEGORIES, **CP_CATEGORIES}
 STRATEGY_CATEGORIES = dict(_ALL_STRATEGY_CATEGORIES)
 
 GLOBAL_FILTERS = {
@@ -143,9 +144,9 @@ BASE_STRATEGIES_META = {
 WINNING_39_STRATEGIES = {'PAT_SR_RET_3M', 'V2_SRSI_1M', 'SM_OB_RET_5M', 'INN_HURST_5M', 'CLASSIC_FLAT_1M', 'PAT_MW_SWP_5M', 'PAT_FLAG_PB_5M', 'MR_VWAP_Z_5M', 'PAT_PAR_CH_5M', 'INN_HURST_3M', 'PAT_SR_RET_5M', 'PAT_TRI_BRK_3M', 'INN_VWAP_DEV_1M', 'DV_OBV_5M', 'V2_RDIV10_3M', 'V2_PIN_BB_1M', 'INN_VWAP_DEV_3M', 'V2_CCI150_5M', 'REV_BB3', 'PA_OOPS_5M', 'INN_KALMAN_3M', 'INN_EHLERS_5M', 'PAT_PAR_CH_3M', 'PAT_MW_SWP_3M', 'INN_KALMAN_5M', 'INN_EHLERS_3M', 'V2_IB_BRK_3M', 'V2_CCI150_1M', 'V2_CCI150_3M', 'REV_RSI14', 'PAT_FLAG_PB_3M', 'V2_ENG3_3M', 'REV_RSI7', 'INN_SR_CONF_1M', 'FVG_IMP_5M', 'INN_SR_CONF_5M', 'PAT_TRI_BRK_5M', 'V2_RIBBON_3M', 'V2_NR5_3M'}
 PRUNED_V4_WEAK = ['INN_EHLERS_3M', 'INN_HURST_3M', 'INN_VWAP_DEV_1M', 'INN_VWAP_DEV_3M', 'PAT_FLAG_PB_5M', 'PAT_MW_SWP_3M', 'PAT_TRI_BRK_5M', 'QNT_ENTROPY_REV_5M', 'QNT_VPIN_SR_1M', 'QNT_VPIN_SR_5M', 'V2_CCI150_3M', 'V2_PIN_BB_1M', 'V2_RIBBON_3M']
 PRUNED_V10_WEAK = {"QNT_GK_EXP_5M", "SOROKIN_COMP_BRK_5M", "SOROKIN_SR_FLIP_5M"}
-ACTIVE_STRATEGIES = set(BASE_STRATEGIES_META.keys()) | set(EXTENDED_META.keys()) | set(EXTENDED_META_V2.keys()) | set(V3_META.keys()) | set(V4_META.keys()) | set(V6_META.keys()) | set(V7_META.keys()) | set(V8_META.keys()) | set(V10_META.keys()) | set(XPR_META.keys()) | set(BSTART_META.keys())
+ACTIVE_STRATEGIES = set(BASE_STRATEGIES_META.keys()) | set(EXTENDED_META.keys()) | set(EXTENDED_META_V2.keys()) | set(V3_META.keys()) | set(V4_META.keys()) | set(V6_META.keys()) | set(V7_META.keys()) | set(V8_META.keys()) | set(V10_META.keys()) | set(XPR_META.keys()) | set(BSTART_META.keys()) | set(CP_META.keys())
 FULL_STRATEGIES_META = {
-    k: v for k, v in {**BASE_STRATEGIES_META, **EXTENDED_META, **EXTENDED_META_V2, **V3_META, **V4_META, **V6_META, **V7_META, **V8_META, **V10_META, **XPR_META, **BSTART_META}.items()
+    k: v for k, v in {**BASE_STRATEGIES_META, **EXTENDED_META, **EXTENDED_META_V2, **V3_META, **V4_META, **V6_META, **V7_META, **V8_META, **V10_META, **XPR_META, **BSTART_META, **CP_META}.items()
     if k in ACTIVE_STRATEGIES
 }
 COMPACT_CATEGORIES = {
@@ -186,7 +187,10 @@ _COMPACT_MAP = {
     "QNT_VPIN_SR_5M": "QUANT_STAT", "V2_CCI150_3M": "MR_OSC", "V2_PIN_BB_1M": "PA_SR", "V2_RIBBON_3M": "TREND_CH",
 }
 for _sk, _sm in FULL_STRATEGIES_META.items():
-    _sm["category"] = _COMPACT_MAP.get(_sk, "ARCH_BASE")
+    _sm.setdefault("family", _sm.get("category", "OTHER"))
+    _ug = _COMPACT_MAP.get(_sk, "ARCH_BASE")
+    _sm["ui_group"] = _ug
+    _sm["category"] = _ug
 STRATEGY_CATEGORIES = dict(COMPACT_CATEGORIES)
 DELETED_FILE = Path(__file__).with_name("deleted_strategies.json")
 _REG_LOCK = threading.RLock()
@@ -334,7 +338,7 @@ def regime_multiplier(cand: dict, adx_val: float | None, chop_val: float | None)
     if adx_val is None or chop_val is None:
         return 1.0, "NEUTRAL"
     meta = STRATEGIES_META.get(cand.get("strategy", ""), {})
-    cat = cand.get("category") or meta.get("category", "OTHER")
+    cat = cand.get("family") or meta.get("family") or cand.get("category") or meta.get("category", "OTHER")
     reg = cand.get("regime") or meta.get("regime", "ANY")
 
     if adx_val >= 26 and chop_val < 44:
@@ -379,7 +383,7 @@ def side_confluence_score(side_cands: list[dict], med_adx, med_chop, family_cap:
             chop_v = c.get("chop") if c.get("chop") is not None else med_chop
             mult, ctx = regime_multiplier(c, adx_v, chop_v)
         reg_ctx = ctx
-        cat = c.get("category") or STRATEGIES_META.get(c.get("strategy", ""), {}).get("category", "OTHER")
+        cat = c.get("family") or STRATEGIES_META.get(c.get("strategy", ""), {}).get("family") or c.get("category") or STRATEGIES_META.get(c.get("strategy", ""), {}).get("category", "OTHER")
         by_cat[cat] = by_cat.get(cat, 0.0) + max(0.05, base_w * mult)
     if family_cap and family_cap > 0:
         capped = sum(min(v, family_cap) for v in by_cat.values())
@@ -403,7 +407,7 @@ def resolve_confluence(
         return [], "Немає вхідних умов від стратегій"
     mode = str(conflict_mode or "CONC").upper()
     exp_mode = str(expiry_mode or "DYN").upper()
-    th = float(threshold or 1.0)
+    th = 1.0 if threshold is None else float(threshold)
     cap = CONFLUENCE_FAMILY_CAP if family_cap is None else float(family_cap)
     cap = max(0.8, cap) if cap > 0 else 0.0
     reg_w = CONFLUENCE_REGIME_WEIGHTING if regime_weighting is None else bool(regime_weighting)
@@ -1136,6 +1140,8 @@ def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | No
         raw = eval_v10_strategy(df, strategy_key, ind, htf_trend)
     elif strategy_key in BSTART_META:
         raw = eval_bstart_strategy(df, strategy_key, ind, pair_name=pair_name)
+    elif strategy_key in CP_META:
+        raw = evaluate_cp_series(df, strategy_key, ind)
     elif strategy_key in XPR_META:
         if cross_signals and strategy_key in cross_signals and len(cross_signals[strategy_key]) == n:
             raw = np.asarray(cross_signals[strategy_key], dtype=np.int8)
@@ -1319,7 +1325,7 @@ def build_candidate(pair_name, strategy_key, meta, bar_open, close_price, sig_va
         exp = 30 if vr_val >= 1.10 else 45
     return {
         "pair": pair_name, "tf": tf_name, "tf_minutes": tf_min, "strategy": strategy_key,
-        "strategy_title": meta["title"], "category": meta["category"],
+        "strategy_title": meta["title"], "category": meta["category"], "family": meta.get("family", meta["category"]), "ui_group": meta.get("ui_group", meta["category"]),
         "signal": "CALL" if sig_val > 0 else "PUT", "current_price": close_price,
         "atr": atr_val, "rsi": rsi_val, "adx": adx_val, "chop": chop_val, "vol_ratio": vr_val,
         "weight": meta.get("weight", 1.0), "bar_id": f"{pair_name}|{tf_name}|{bar_open}",
