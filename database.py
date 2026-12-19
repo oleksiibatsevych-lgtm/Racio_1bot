@@ -556,14 +556,16 @@ def set_pair_bulk_strategy_status(pair_name: str, strategy_keys: list[str], is_a
             conn.close()
 
 
-def upsert_backtest_results(rows: list[dict]):
-    if not rows:
+def upsert_backtest_results(rows: list[dict], replace_all: bool = False):
+    if not rows and not replace_all:
         return
     conn = None
     try:
         conn = get_connection()
         with conn.cursor() as cursor:
-            for r in rows:
+            if replace_all:
+                cursor.execute("DELETE FROM backtest_results;")
+            for r in (rows or []):
                 pair = normalize_pair_name(r["pair"])
                 wins, total = int(r["wins"]), int(r["total"])
                 wr = float(wins / total) if total > 0 else 0.0
@@ -1194,3 +1196,35 @@ def get_ramp_plan(user_id: int) -> dict | None:
     finally:
         if conn is not None:
             conn.close()
+
+
+def get_ramp_plans(user_id: int) -> list[dict]:
+    """Return list of parallel ramp plans (auto-migrates legacy single ramp_plan_json as slot 1)."""
+    import json
+    raw = get_bot_setting(f"ramp_plans_v2_{user_id}")
+    if raw:
+        try:
+            items = json.loads(raw)
+            if isinstance(items, list):
+                return [p for p in items if isinstance(p, dict)]
+        except Exception:
+            pass
+    legacy = get_ramp_plan(user_id)
+    if isinstance(legacy, dict) and legacy:
+        legacy.setdefault("slot_id", 1)
+        return [legacy]
+    return []
+
+
+def save_ramp_plans(user_id: int, plans: list[dict]) -> bool:
+    import json
+    clean = [p for p in (plans or []) if isinstance(p, dict)]
+    ok = set_bot_setting(f"ramp_plans_v2_{user_id}", json.dumps(clean, ensure_ascii=False))
+    # Keep legacy slot synced to first plan for backward compatibility
+    save_ramp_plan(user_id, clean[0] if clean else None)
+    return ok
+
+
+def delete_ramp_plan(user_id: int, slot_id: int) -> bool:
+    plans = [p for p in get_ramp_plans(user_id) if int(p.get("slot_id") or 1) != int(slot_id)]
+    return save_ramp_plans(user_id, plans)

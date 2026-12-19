@@ -413,5 +413,45 @@ class AIAdvisor:
         )
         return self._generate_text(prompt, max_tokens=300)
 
+    def analyze_upcoming_news(
+        self,
+        event_title: str,
+        currency: str,
+        forecast: str = "",
+        previous: str = "",
+        mins_left: int = 10,
+        headlines: list[str] | None = None,
+        macro_label: str = "",
+        pair_contexts: list[str] | None = None,
+    ) -> str:
+        """Deep pre-news AI analysis & 2-scenario forecast ~10 min before high-impact release."""
+        hl_txt = "; ".join(str(x) for x in (headlines or [])[:8]) or "немає свіжих RSS-заголовків"
+        pc_txt = "\n".join(str(x) for x in (pair_contexts or [])[:8]) or "немає даних по парах"
+        if not self.api_key and not (self.openrouter_key and self.openrouter_model):
+            return (
+                f"Очікування: прогноз={forecast or '—'}, попереднє={previous or '—'}.\n"
+                f"Макрофон: {macro_label or 'Нейтральний'}.\n"
+                "Сценарій А (вище прогнозу): підвищений імпульс у бік валюти новини.\n"
+                "Сценарій Б (нижче прогнозу): дзеркальний відкіт / тиск на валюту.\n"
+                "Порада: уникайте входів за 10–15 хв до та після релізу через шпильки та розширення спредів."
+            )
+        prompt = (
+            f"Ти FX-аналітик. До важливої новини ~{int(round(mins_left))} хв. "
+            "Дай чіткий структурований аналіз українською (до 10 коротких рядків, без води):\n"
+            f"Новина: {event_title} ({currency})\n"
+            f"Прогноз: {forecast or '—'} | Попереднє: {previous or '—'}\n"
+            f"Макрофон (DXY/Gold/S&P500): {macro_label or 'Нейтральний'}\n"
+            f"Свіжі заголовки: {hl_txt}\n"
+            f"Стан зачеплених пар:\n{pc_txt}\n"
+            "Обов'язково вкажи:\n"
+            "1) Суть і настрій ринку прямо зараз;\n"
+            "2) Сценарій А (якщо факт > прогнозу) — куди підуть зачеплені пари;\n"
+            "3) Сценарій Б (якщо факт < прогнозу) — дзеркальний рух;\n"
+            "4) Практичну пораду для бінарних опціонів (які пари пропустити або скільки перечекати).\n"
+            "СУВОРЕ ПРАВИЛО: якщо Прогноз або Попереднє вказані як «—», КАТЕГОРИЧНО заборонено вигадувати чи згадувати будь-які вигадані цифри; прямо напиши, що значення не опубліковане в календарі."
+        )
+        res = self._generate_text(prompt, max_tokens=420)
+        return res.strip() if res else ""
+
 
 ai_advisor_instance = AIAdvisor()

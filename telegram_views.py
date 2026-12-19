@@ -64,8 +64,9 @@ def format_wr_tag(wr_entry: dict | None, payout: float = PAYOUT, prune_th: float
         return "[—]"
     wr_pct = float(wr_entry["wr"])
     tot = int(wr_entry["total"])
+    tot_s = f"{tot / 1000:.1f}k" if tot >= 1000 else str(tot)
     src = "L" if wr_entry.get("source") == "LIVE" else "B"
-    return f"[{src}:{wr_pct:.0f}%·{tot}]"
+    return f"[{src}:{wr_pct:.0f}%·{tot_s}]"
 
 
 def progress_bar(percent):
@@ -551,11 +552,12 @@ def strategy_stat_text(strategy_key: str, live_rows: list, bt_rows: list, payout
 
 
 def radar_screener_text(items: list[dict]) -> str:
-    if not items:
-        return "🔥 <b>Скринер пар (Топ зараз)</b>\nНе вдалося оцінити пари або ринок закритий."
-    lines = ["🔥 <b>Скринер пар · Найкращі ситуації зараз</b>"]
-    for idx, it in enumerate(items[:8], 1):
-        ico = "🟢" if it["readiness"] == "GO" else ("🟡" if it["readiness"] == "NEAR" else "⚪")
+    go_items = [it for it in (items or []) if it.get("readiness") == "GO"]
+    if not go_items:
+        return "🔥 <b>Скринер пар · Активні сетапи</b>\nЗараз немає зелених (🟢 GO) ситуацій — сірі та слабкі відфільтровані."
+    lines = ["🔥 <b>Скринер пар · Тільки активні (🟢 GO)</b>"]
+    for idx, it in enumerate(go_items[:8], 1):
+        ico = "🟢"
         dir_s = (" → <b>ВГОРУ (CALL ↑)</b>" if it.get("dir") == "CALL" else (" → <b>ВНИЗ (PUT ↓)</b>" if it.get("dir") == "PUT" else ""))
         exp_s = f" · ~{int(it['exp'])} хв" if it.get("exp") else ""
         pts = it.get("dist_pts")

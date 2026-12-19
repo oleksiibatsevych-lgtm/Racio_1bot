@@ -618,7 +618,7 @@ def evaluate_cp_series(df: pd.DataFrame, strategy_key: str, ind: dict | None = N
     adx = np.asarray(ind["adx"], dtype=float) if (ind and "adx" in ind) else calc_adx(h, l, c, 14)
 
     # Channel bounce strategies (fully vectorized rolling linear regression!)
-    if strategy_key in ("CP_CH_FLAT_15M", "CP_CH_TREND_15M", "CP_CH_FLAT_5M"):
+    if strategy_key in ("CP_CH_FLAT_15M", "CP_CH_TREND_15M", "CP_CH_FLAT_5M", "CP_CH_TREND_5M"):
         w = 60
         x = np.arange(w, dtype=float)
         xm = (w - 1) * 0.5
@@ -774,6 +774,83 @@ def evaluate_cp_series(df: pd.DataFrame, strategy_key: str, ind: dict | None = N
                     if c[i] < neck and c[i - 1] >= neck:
                         out[i] = -1
                         last_fired = i
+        elif strategy_key == "CP_TRIPLE_BTM_15M" and p_idx >= 5:
+            q1, q2, q3, q4, q5 = pivots[p_idx - 5 : p_idx]
+            if q1[2] == -1 and q2[2] == 1 and q3[2] == -1 and q4[2] == 1 and q5[2] == -1:
+                lows_span = max(q1[1], q3[1], q5[1]) - min(q1[1], q3[1], q5[1])
+                neck = max(q2[1], q4[1])
+                if lows_span <= 0.8 * a and (neck - min(q1[1], q3[1], q5[1])) >= 2.0 * a and 12 <= (q5[0] - q1[0]) <= 80:
+                    if c[i] > neck and c[i - 1] <= neck:
+                        out[i] = 1
+                        last_fired = i
+        elif strategy_key == "CP_TRIPLE_TOP_15M" and p_idx >= 5:
+            q1, q2, q3, q4, q5 = pivots[p_idx - 5 : p_idx]
+            if q1[2] == 1 and q2[2] == -1 and q3[2] == 1 and q4[2] == -1 and q5[2] == 1:
+                highs_span = max(q1[1], q3[1], q5[1]) - min(q1[1], q3[1], q5[1])
+                neck = min(q2[1], q4[1])
+                if highs_span <= 0.8 * a and (max(q1[1], q3[1], q5[1]) - neck) >= 2.0 * a and 12 <= (q5[0] - q1[0]) <= 80:
+                    if c[i] < neck and c[i - 1] >= neck:
+                        out[i] = -1
+                        last_fired = i
+        elif strategy_key in ("CP_ASC_TRI_15M", "CP_DESC_TRI_15M", "CP_SYM_TRI_15M", "CP_FALL_WEDGE_15M", "CP_RISE_WEDGE_15M", "CP_EXPAND_TRI_15M") and p_idx >= 4:
+            q0, q1, q2, q3 = pivots[p_idx - 4 : p_idx]
+            if q0[2] == 1 and q1[2] == -1 and q2[2] == 1 and q3[2] == -1:
+                h1, h2 = q0, q2
+                l1, l2 = q1, q3
+            elif q0[2] == -1 and q1[2] == 1 and q2[2] == -1 and q3[2] == 1:
+                l1, l2 = q0, q2
+                h1, h2 = q1, q3
+            else:
+                continue
+            dh = (h2[1] - h1[1]) / max(1, h2[0] - h1[0]) / a
+            dl = (l2[1] - l1[1]) / max(1, l2[0] - l1[0]) / a
+            span = max(h2[0], l2[0]) - min(h1[0], l1[0])
+            if not (8 <= span <= 70):
+                continue
+            upper_now = h2[1] + ((h2[1] - h1[1]) / max(1, h2[0] - h1[0])) * (i - h2[0])
+            lower_now = l2[1] + ((l2[1] - l1[1]) / max(1, l2[0] - l1[0])) * (i - l2[0])
+            if strategy_key == "CP_ASC_TRI_15M" and abs(dh) <= 0.04 and dl >= 0.03:
+                if c[i] > upper_now and c[i - 1] <= upper_now:
+                    out[i] = 1
+                    last_fired = i
+            elif strategy_key == "CP_DESC_TRI_15M" and abs(dl) <= 0.04 and dh <= -0.03:
+                if c[i] < lower_now and c[i - 1] >= lower_now:
+                    out[i] = -1
+                    last_fired = i
+            elif strategy_key == "CP_SYM_TRI_15M" and dh <= -0.03 and dl >= 0.03 and upper_now > lower_now:
+                if c[i] > upper_now and c[i - 1] <= upper_now:
+                    out[i] = 1
+                    last_fired = i
+                elif c[i] < lower_now and c[i - 1] >= lower_now:
+                    out[i] = -1
+                    last_fired = i
+            elif strategy_key == "CP_FALL_WEDGE_15M" and dh < -0.04 and dl < -0.015 and dh < dl:
+                if c[i] > upper_now and c[i - 1] <= upper_now:
+                    out[i] = 1
+                    last_fired = i
+            elif strategy_key == "CP_RISE_WEDGE_15M" and dh > 0.015 and dl > 0.04 and dl > dh:
+                if c[i] < lower_now and c[i - 1] >= lower_now:
+                    out[i] = -1
+                    last_fired = i
+            elif strategy_key == "CP_EXPAND_TRI_15M" and dh >= 0.03 and dl <= -0.03 and (upper_now - lower_now) >= 2.5 * a:
+                if h[i] >= upper_now and c[i] < upper_now and c[i] < o[i]:
+                    out[i] = -1
+                    last_fired = i
+                elif l[i] <= lower_now and c[i] > lower_now and c[i] > o[i]:
+                    out[i] = 1
+                    last_fired = i
+        elif strategy_key == "CP_PENNANT_15M" and i >= 24:
+            pole_move = c[i - 10] - c[i - 22]
+            coil_hi = float(np.max(h[i - 9 : i]))
+            coil_lo = float(np.min(l[i - 9 : i]))
+            coil_rng = coil_hi - coil_lo
+            if abs(pole_move) >= 3.0 * a and 0.2 * a <= coil_rng <= 1.8 * a:
+                if pole_move > 0 and c[i] > coil_hi and c[i - 1] <= coil_hi:
+                    out[i] = 1
+                    last_fired = i
+                elif pole_move < 0 and c[i] < coil_lo and c[i - 1] >= coil_lo:
+                    out[i] = -1
+                    last_fired = i
     return out
 
 
@@ -1055,5 +1132,55 @@ CP_META: dict[str, dict[str, Any]] = {
         "title": "Прямокутник squeeze 15m",
         "category": "CP_V20", "tf": "15m", "tf_min": 15, "exp": 45,
         "htf": None, "regime": "BOTH", "priority": 88, "weight": 1.20,
+    },
+    "CP_CH_TREND_5M": {
+        "title": "Канал тренд 5m",
+        "category": "CP_V20", "tf": "5m", "tf_min": 5, "exp": 20,
+        "htf": None, "regime": "TREND", "priority": 85, "weight": 1.10,
+    },
+    "CP_TRIPLE_BTM_15M": {
+        "title": "Потрійне дно 15m",
+        "category": "CP_V20", "tf": "15m", "tf_min": 15, "exp": 45,
+        "htf": None, "regime": "BOTH", "priority": 89, "weight": 1.25,
+    },
+    "CP_TRIPLE_TOP_15M": {
+        "title": "Потрійна вершина 15m",
+        "category": "CP_V20", "tf": "15m", "tf_min": 15, "exp": 45,
+        "htf": None, "regime": "BOTH", "priority": 89, "weight": 1.25,
+    },
+    "CP_ASC_TRI_15M": {
+        "title": "Висх. трикутник 15m",
+        "category": "CP_V20", "tf": "15m", "tf_min": 15, "exp": 45,
+        "htf": None, "regime": "TREND", "priority": 88, "weight": 1.20,
+    },
+    "CP_DESC_TRI_15M": {
+        "title": "Нисх. трикутник 15m",
+        "category": "CP_V20", "tf": "15m", "tf_min": 15, "exp": 45,
+        "htf": None, "regime": "TREND", "priority": 88, "weight": 1.20,
+    },
+    "CP_SYM_TRI_15M": {
+        "title": "Сим. трикутник 15m",
+        "category": "CP_V20", "tf": "15m", "tf_min": 15, "exp": 45,
+        "htf": None, "regime": "BOTH", "priority": 87, "weight": 1.15,
+    },
+    "CP_FALL_WEDGE_15M": {
+        "title": "Низхідний клин 15m",
+        "category": "CP_V20", "tf": "15m", "tf_min": 15, "exp": 45,
+        "htf": None, "regime": "BOTH", "priority": 88, "weight": 1.20,
+    },
+    "CP_RISE_WEDGE_15M": {
+        "title": "Висхідний клин 15m",
+        "category": "CP_V20", "tf": "15m", "tf_min": 15, "exp": 45,
+        "htf": None, "regime": "BOTH", "priority": 88, "weight": 1.20,
+    },
+    "CP_EXPAND_TRI_15M": {
+        "title": "Розшир. трикутник 15m",
+        "category": "CP_V20", "tf": "15m", "tf_min": 15, "exp": 45,
+        "htf": None, "regime": "RANGE", "priority": 85, "weight": 1.10,
+    },
+    "CP_PENNANT_15M": {
+        "title": "Вимпел (пробій) 15m",
+        "category": "CP_V20", "tf": "15m", "tf_min": 15, "exp": 45,
+        "htf": None, "regime": "TREND", "priority": 87, "weight": 1.15,
     },
 }

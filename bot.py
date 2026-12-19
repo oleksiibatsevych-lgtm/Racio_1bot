@@ -802,13 +802,30 @@ def journal_deposit_keyboard() -> InlineKeyboardMarkup:
 
 
 
-def journal_ramp_keyboard(cur_bal: float = 0.0, has_active: bool = False) -> InlineKeyboardMarkup:
+def journal_ramp_keyboard(cur_bal: float = 0.0, has_active: bool = False, plans: list | None = None) -> InlineKeyboardMarkup:
     rows = []
-    if has_active:
-        rows.append([InlineKeyboardButton("📋 Мій активний план (відмітити дні)", callback_data="jrn|ramp_show")])
+    p_list = plans if plans is not None else []
+    for pl in p_list:
+        sid = int(pl.get("slot_id") or 1)
+        pcur = str(pl.get("currency") or "USD")
+        done_cnt = len({int(x) for x in (pl.get("done_days") or [])})
+        tot_d = int(pl.get("days") or 0)
+        sb = pl.get("start_balance", pl.get("start", 0))
+        tb = pl.get("target_balance", pl.get("target", 0))
+        rows.append([
+            InlineKeyboardButton(f"📋 #{sid} ({sb}→{tb} {pcur}, {done_cnt}/{tot_d}д)", callback_data=f"jrn|ramp_show|{sid}"),
+            InlineKeyboardButton(f"🗑 #{sid}", callback_data=f"jrn|ramp_del|{sid}"),
+        ])
+    if p_list or has_active:
         rows.append([
             InlineKeyboardButton("📊 Статистика розгону", callback_data="jrn|ramp_stats"),
-            InlineKeyboardButton("🔄 Оновити план", callback_data="jrn|ramp_custom"),
+            InlineKeyboardButton("➕ Новий (USD)", callback_data="jrn|ramp_cur|USD"),
+            InlineKeyboardButton("➕ Новий (UAH)", callback_data="jrn|ramp_cur|UAH"),
+        ])
+    else:
+        rows.append([
+            InlineKeyboardButton("💵 Валюта: USD", callback_data="jrn|ramp_cur|USD"),
+            InlineKeyboardButton("₴ Валюта: UAH", callback_data="jrn|ramp_cur|UAH"),
         ])
     rows.append([
         InlineKeyboardButton("⚔️ Бот vs Я", callback_data="jrn|bvm"),
@@ -831,17 +848,22 @@ def journal_ramp_keyboard(cur_bal: float = 0.0, has_active: bool = False) -> Inl
 
 
 def _ramp_progress_keyboard(plan: dict) -> InlineKeyboardMarkup:
+    sid = int(plan.get("slot_id") or 1)
     done = sorted({int(x) for x in (plan.get("done_days") or [])})
     total_days = int(plan.get("days") or 0)
     next_day = next((d for d in range(1, total_days + 1) if d not in done), None)
     rows = []
     if next_day is not None:
-        rows.append([InlineKeyboardButton(f"✅ День {next_day} виконано!", callback_data=f"jrn|ramp_done|{next_day}")])
+        rows.append([InlineKeyboardButton(f"✅ День {next_day} виконано!", callback_data=f"jrn|ramp_done|{next_day}|{sid}")])
     if done:
         last_d = done[-1]
-        rows.append([InlineKeyboardButton(f"↩️ Відмінити день {last_d}", callback_data=f"jrn|ramp_undo|{last_d}")])
+        rows.append([InlineKeyboardButton(f"↩️ Відмінити день {last_d}", callback_data=f"jrn|ramp_undo|{last_d}|{sid}")])
     rows.append([
-        InlineKeyboardButton("🔄 Інший план", callback_data="jrn|ramp_menu"),
+        InlineKeyboardButton(f"📊 Звіт #{sid}", callback_data=f"jrn|ramp_stats|{sid}"),
+        InlineKeyboardButton(f"🗑 Видалити #{sid}", callback_data=f"jrn|ramp_del|{sid}"),
+    ])
+    rows.append([
+        InlineKeyboardButton("🔄 Всі плани", callback_data="jrn|ramp_menu"),
         InlineKeyboardButton("📒 До щоденника", callback_data="jrn|menu"),
     ])
     return InlineKeyboardMarkup(rows)
@@ -866,14 +888,22 @@ def _send_ramp_plan_obj(chat_id: int, plan: dict, currency: str = ""):
 
 def _send_ramp_plan(chat_id: int, start_b: float, target_b: float, days: int, currency: str = ""):
     try:
+        cur_pref = currency or database.get_bot_setting(f"ramp_cur_{chat_id}") or "USD"
+        plans = database.get_ramp_plans(chat_id)
+        used_ids = {int(p.get("slot_id") or 1) for p in plans}
+        next_sid = next((i for i in range(1, 10) if i not in used_ids), len(plans) + 1)
         plan = journal_manager.calculate_ramp_plan(start_b, target_b, days)
         plan["done_days"] = []
-        plan["currency"] = currency
-        _prev_p = database.get_ramp_plan(chat_id) or {}
+        plan["currency"] = cur_pref
+        plan["slot_id"] = next_sid
+        plan["start_balance"] = start_b
+        plan["target_balance"] = target_b
         plan.setdefault("started_at", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
-        plan["cycle_id"] = int(_prev_p.get("cycle_id") or 0) + 1
-        database.save_ramp_plan(chat_id, plan)
-        _send_ramp_plan_obj(chat_id, plan, currency=currency)
+        max_cid = max((int(p.get("cycle_id") or 0) for p in plans), default=0)
+        plan["cycle_id"] = max_cid + 1
+        plans.append(plan)
+        database.save_ramp_plans(chat_id, plans)
+        _send_ramp_plan_obj(chat_id, plan, currency=cur_pref)
     except Exception as e:
         bot.send_message(chat_id=chat_id, text=f"⚠️ Не вдалося побудувати план: {html.escape(str(e)[:140])}", parse_mode="HTML")
 
@@ -1391,8 +1421,7 @@ def full_backtest_keyboard(rt=None):
         [InlineKeyboardButton("⏱ Затримка входу, секунд:", callback_data="noop")],
         [InlineKeyboardButton(f"• {d} •" if d == cur else d, callback_data=f"fbt_delay|{d}") for d in BT_DELAYS],
         [InlineKeyboardButton(f"📅 Глибина: {rt['bt_days']}д (змінити)", callback_data="settings|lab")],
-        [InlineKeyboardButton("▶️ Запустити повний бектест", callback_data="fbt_run")],
-        [InlineKeyboardButton("🧪 Бектест V20 (11 + 8 Канали/Фігури)", callback_data="fbt_v20")],
+        [InlineKeyboardButton("▶️ Запустити бектест (154 стратегії · окремо)", callback_data="fbt_run")],
         [InlineKeyboardButton(("✅ " if rt["approved_only"] else "❌ ") + f"Лише перевірені ({len(_approved_info()['items'])})", callback_data="tgl|approved_only")],
         [InlineKeyboardButton(f"🎯 Застосувати ТОП-сегменти ({len(_approved_info()['items'])})", callback_data="apply_approved")],
         [InlineKeyboardButton("🏠 Меню", callback_data="main_menu")],
@@ -1444,8 +1473,7 @@ def lab_settings_keyboard(rt=None):
             InlineKeyboardButton(("• 90д •" if days == 90 else "90д"), callback_data="set_bt_days|90"),
             InlineKeyboardButton(("• 180д •" if days == 180 else "180д"), callback_data="set_bt_days|180"),
         ],
-        [InlineKeyboardButton("▶️ Запустити повний бектест", callback_data="fbt_run")],
-        [InlineKeyboardButton("🧪 Бектест V20 (11 + 8 Канали/Фігури)", callback_data="fbt_v20")],
+        [InlineKeyboardButton("▶️ Запустити бектест (154 стратегії · окремо)", callback_data="fbt_run")],
         [InlineKeyboardButton("⬅️ Назад до налаштувань", callback_data="settings|main")],
     ])
 
@@ -1631,7 +1659,8 @@ def strategy_keyboard(category=None, pair=None, auto_map=None, page: int = 0, pe
             auto_rec = auto_map.get(("PAIR", pair, key))
             mark = "⛔ " if (auto_rec and not enabled) else ("✅ " if enabled else "❌ ")
             wr_tag = format_wr_tag(wr_summary.get(key))
-            buttons.append([InlineKeyboardButton(f"{mark}{meta['title']} {wr_tag}", callback_data=f"pair_toggle|{pair}|{key}|{page}")])
+            _ttl = meta["title"] if len(meta["title"]) <= 24 else meta["title"][:23] + "…"
+            buttons.append([InlineKeyboardButton(f"{mark}{_ttl} {wr_tag}", callback_data=f"pair_toggle|{pair}|{key}|{page}")])
         if total_pages > 1:
             nav = []
             if page > 0:
@@ -1676,7 +1705,8 @@ def strategy_keyboard(category=None, pair=None, auto_map=None, page: int = 0, pe
             auto_rec = auto_map.get(("GLOBAL", "*", key))
             mark = "⛔ " if (auto_rec and not enabled) else ("✅ " if enabled else "❌ ")
             wr_tag = format_wr_tag(wr_summary.get(key))
-            buttons.append([InlineKeyboardButton(f"{mark}{meta['title']} {wr_tag}", callback_data=f"toggle|{key}|{page}")])
+            _ttl = meta["title"] if len(meta["title"]) <= 24 else meta["title"][:23] + "…"
+            buttons.append([InlineKeyboardButton(f"{mark}{_ttl} {wr_tag}", callback_data=f"toggle|{key}|{page}")])
         if total_pages > 1:
             nav = []
             if page > 0:
@@ -1817,6 +1847,7 @@ def _build_radar_screener():
         for res in ex.map(lambda kv: _eval_one(kv[0], kv[1]), PAIRS_MAP.items()):
             if res is not None:
                 results.append(res)
+    results = [r for r in results if r.get("readiness") == "GO"]
     results.sort(key=lambda x: x["score"], reverse=True)
     return radar_screener_text(results), results
 
@@ -1986,7 +2017,7 @@ def handle_message(update, context):
                     _send_signal_chart_async(
                         chat_id, _top["pair"], _top.get("df_5m"), direction=_top.get("dir"),
                         entry_price=_top.get("lp"), sr_plan=_top.get("sr_plan"), tf_label="5M",
-                        subtitle=f"Топ Скринера ({_top.get('readiness', '')})", reply_to_message_id=sent.message_id,
+                        subtitle=f"Топ Скринера ({_top.get('readiness', '')})" + (f" · експ. ~{int(_top['exp'])} хв" if _top.get("exp") else ""), reply_to_message_id=sent.message_id,
                     )
             except Exception as e:
                 logger.exception("Помилка Скринера")
@@ -2162,24 +2193,29 @@ def handle_export_command(update, context):
     update.effective_message.reply_document(document=io.BytesIO(buffer.getvalue().encode("utf-8-sig")), filename="signals_export.csv")
 
 
-def _full_backtest_job(rt: dict, include_cp: bool = False) -> dict:
+def _full_backtest_job(rt: dict, include_cp: bool = False, raw_mode: bool = False) -> dict:
     status = dict(strategies_status)
-    if include_cp:
-        for _k in cp.CORE_11_STRATEGIES:
+    if raw_mode:
+        for _k in STRATEGIES_META:
             status[_k] = True
-        for _k in cp.CP_META:
-            status[_k] = True
-    enabled = [k for k in STRATEGIES_META if status.get(k, False) or k in ("REV_RSI14", "REV_BB3", "REV_RSI7")]
-    disabled = [[pair, key] for pair in PAIRS_MAP for key in enabled if not database.get_pair_strategy_status(pair, key)]
+        disabled = []
+    else:
+        if include_cp:
+            for _k in cp.CORE_11_STRATEGIES:
+                status[_k] = True
+            for _k in cp.CP_META:
+                status[_k] = True
+        enabled = [k for k in STRATEGIES_META if status.get(k, False) or k in ("REV_RSI14", "REV_BB3", "REV_RSI7")]
+        disabled = [[pair, key] for pair in PAIRS_MAP for key in enabled if not database.get_pair_strategy_status(pair, key)]
     cfg = {key: rt[key] for key in (
         "payout", "conflict_mode", "expiry_mode", "confluence_threshold", "sr_filter", "sr_require_near",
         "min_confidence", "anti_tilt", "loss_cooldown_limit", "loss_cooldown_mins", "autoscan_schedule",
     )}
     cfg.update({"status": status, "delay_sec": rt["bt_delay"], "max_ccy_exposure": MAX_ACTIVE_PER_CURRENCY})
-    return {"cfg": cfg, "days": rt["bt_days"], "disabled": disabled}
+    return {"cfg": cfg, "days": rt["bt_days"], "disabled": disabled, "raw_mode": raw_mode}
 
 
-def _full_backtest_worker(chat_id, status_msg_id, rt, include_cp=False):
+def _full_backtest_worker(chat_id, status_msg_id, rt, include_cp=False, raw_mode=False):
     global _LAB_RUNNING
 
     def progress(text):
@@ -2192,7 +2228,7 @@ def _full_backtest_worker(chat_id, status_msg_id, rt, include_cp=False):
         folder = Path(__file__).resolve().parent
         with tempfile.TemporaryDirectory() as tmp:
             job_path, out_path = Path(tmp) / "job.json", Path(tmp) / "result.json"
-            job_path.write_text(json.dumps(_full_backtest_job(rt, include_cp=include_cp), ensure_ascii=False), encoding="utf-8")
+            job_path.write_text(json.dumps(_full_backtest_job(rt, include_cp=include_cp, raw_mode=raw_mode), ensure_ascii=False), encoding="utf-8")
             proc = subprocess.Popen(
                 [sys.executable, str(folder / "pipeline_backtest.py"), str(job_path), str(out_path)],
                 cwd=str(folder), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
@@ -2226,6 +2262,12 @@ def _full_backtest_worker(chat_id, status_msg_id, rt, include_cp=False):
             bot.send_message(chat_id=chat_id, text=f"❌ {result.get('error', 'Бектест не вдався')}")
             return
         approved_list = result["approved"]
+        try:
+            bt_db_rows = result.get("bt_db_rows") or []
+            if bt_db_rows:
+                database.upsert_backtest_results(bt_db_rows, replace_all=True)
+        except Exception as _bt_e:
+            logger.warning(f"Не вдалося зберегти bt_db_rows: {_bt_e}")
         database.set_bot_setting("approved_segments", json.dumps({"items": approved_list, "created": result["created"], "best_expiry": result.get("best_expiry", {})}, ensure_ascii=False))
         auto_note = ""
         if approved_list:
@@ -2242,7 +2284,25 @@ def _full_backtest_worker(chat_id, status_msg_id, rt, include_cp=False):
             database.set_bot_setting("approved_only", "1")
             auto_note = f"\n🎯 <b>Авто-фільтр застосовано:</b> увімкнено <b>{on_cnt}</b> зв'язок пара×стратегія, вимкнено <b>{off_cnt}</b>."
         else:
-            auto_note = "\n⚠️ <b>Жодна стратегія не пройшла поріг</b> — старі перемикачі не змінено, щоб не зупиняти бота повністю."
+            auto_note = "\n⚠️ <b>Жодна стратегія не пройшла жорсткий поріг схвалення (WR≥53%, LB≥50%)</b> — але завідомо програшні (&lt;50% на ≥30 угодах) усе одно вимкнено."
+        try:
+            _s_agg = {}
+            for _r in (result.get("bt_db_rows") or []):
+                _sk = _r["strategy"]
+                _rec = _s_agg.setdefault(_sk, [0, 0])
+                _rec[0] += int(_r["wins"])
+                _rec[1] += int(_r["total"])
+            _disabled_cnt = 0
+            for _sk, (_sw, _st) in _s_agg.items():
+                if _st >= 30 and (_sw / _st) < 0.50:
+                    strategies_status[_sk] = False
+                    for _pn in PAIRS_MAP:
+                        database.set_pair_strategy_status(_pn, _sk, False)
+                    _disabled_cnt += 1
+            if _disabled_cnt:
+                auto_note += f"\n⛔ <b>Авто-вимкнено завідомо програшних стратегій (&lt;50% WR, ≥30 угод): {_disabled_cnt}</b>"
+        except Exception as _dis_e:
+            logger.warning(f"Помилка авто-вимкнення програшних: {_dis_e}")
         progress("готово")
         send_chunked_html(chat_id, result["report"] + auto_note)
         bot.send_document(
@@ -2261,7 +2321,7 @@ def _full_backtest_worker(chat_id, status_msg_id, rt, include_cp=False):
             _LAB_RUNNING = False
 
 
-def _run_full_backtest_async(chat_id, include_cp=False):
+def _run_full_backtest_async(chat_id, include_cp=False, raw_mode=True):
     global _LAB_RUNNING
     with _LAB_LOCK:
         if _LAB_RUNNING:
@@ -2269,8 +2329,9 @@ def _run_full_backtest_async(chat_id, include_cp=False):
             return False
         _LAB_RUNNING = True
     try:
-        message = bot.send_message(chat_id=chat_id, text="🧪 Повний бектест запущено…")
-        threading.Thread(target=_full_backtest_worker, args=(chat_id, message.message_id, _get_runtime_settings()), daemon=True).start()
+        lbl = "🧪 Бектест усіх 154 стратегій (окремо, фікс. експ.) запущено…" if raw_mode else "🧪 Повний бектест запущено…"
+        message = bot.send_message(chat_id=chat_id, text=lbl)
+        threading.Thread(target=_full_backtest_worker, args=(chat_id, message.message_id, _get_runtime_settings(), include_cp, raw_mode), daemon=True).start()
     except Exception:
         with _LAB_LOCK:
             _LAB_RUNNING = False
@@ -2379,36 +2440,59 @@ def handle_callback(update, context):
             txt, jset = _journal_overview_text(chat_id)
             _safe_edit(query, txt, parse_mode="HTML", reply_markup=journal_menu_keyboard(jset))
         elif j_act == "ramp_menu":
-            active_p = database.get_ramp_plan(chat_id)
+            plans = database.get_ramp_plans(chat_id)
+            cur_pref = database.get_bot_setting(f"ramp_cur_{chat_id}") or info["currency"] or "USD"
             _safe_edit(
                 query,
-                "🚀 <b>План розгону депозиту</b>\n"
-                "Будує таблицю з плавним зниженням щоденного % ризику — кожен наступний день дає більший абсолютний профіт, а фінішна цифра підганяється під вашу ціль.\n\n"
-                "Можна відмічати виконані дні — прогрес зберігається автоматично.",
+                f"🚀 <b>Паралельні плани розгону</b> (активних: <b>{len(plans)}</b> · валюта за замовч.: <b>{html.escape(cur_pref)}</b>)\n"
+                "Можна вести 2+ розгони одночасно в USD або UAH, з окремою статистикою та видаленням кожного.",
                 parse_mode="HTML",
-                reply_markup=journal_ramp_keyboard(info["current_balance"], has_active=bool(active_p)),
+                reply_markup=journal_ramp_keyboard(info["current_balance"], has_active=bool(plans), plans=plans),
+            )
+        elif j_act == "ramp_cur" and len(parts) >= 3:
+            cur_sel = "UAH" if parts[2].upper() == "UAH" else "USD"
+            database.set_bot_setting(f"ramp_cur_{chat_id}", cur_sel)
+            JOURNAL_INPUT_STATE[chat_id] = "ramp_custom"
+            bot.send_message(
+                chat_id=chat_id,
+                text=f"✏️ Валюта нового розгону: <b>{cur_sel}</b>\nНадішліть 3 числа через пробіл: <code>старт ціль дні</code>\nНаприклад: <code>1000 5000 14</code>",
+                parse_mode="HTML",
+            )
+        elif j_act == "ramp_del" and len(parts) >= 3:
+            sid = int(parts[2])
+            database.delete_ramp_plan(chat_id, sid)
+            plans = database.get_ramp_plans(chat_id)
+            _safe_edit(
+                query,
+                f"🗑 План розгону <b>#{sid}</b> видалено. Активних залишилось: <b>{len(plans)}</b>.",
+                parse_mode="HTML",
+                reply_markup=journal_ramp_keyboard(info["current_balance"], has_active=bool(plans), plans=plans),
             )
         elif j_act == "ramp_show":
-            active_p = database.get_ramp_plan(chat_id)
+            plans = database.get_ramp_plans(chat_id)
+            sid = int(parts[2]) if len(parts) >= 3 else (int(plans[0].get("slot_id") or 1) if plans else 1)
+            active_p = next((p for p in plans if int(p.get("slot_id") or 1) == sid), plans[0] if plans else None)
             if not active_p:
-                bot.send_message(chat_id=chat_id, text="⚠️ Активного плану ще немає. Оберіть шаблон або створіть свій.", reply_markup=journal_ramp_keyboard(info["current_balance"]))
+                bot.send_message(chat_id=chat_id, text="⚠️ Активного плану ще немає. Оберіть шаблон або створіть свій.", reply_markup=journal_ramp_keyboard(info["current_balance"], plans=[]))
             else:
                 _send_ramp_plan_obj(chat_id, active_p, currency=active_p.get("currency") or info["currency"])
         elif j_act == "ramp_done" and len(parts) >= 3:
-            active_p = database.get_ramp_plan(chat_id)
+            plans = database.get_ramp_plans(chat_id)
+            d_num = int(parts[2])
+            sid = int(parts[3]) if len(parts) >= 4 else (int(plans[0].get("slot_id") or 1) if plans else 1)
+            active_p = next((p for p in plans if int(p.get("slot_id") or 1) == sid), None)
             if active_p:
-                d_num = int(parts[2])
-                done = sorted({int(x) for x in (active_p.get("done_days") or [])} | {d_num})
-                active_p["done_days"] = done
-                database.save_ramp_plan(chat_id, active_p)
+                active_p["done_days"] = sorted({int(x) for x in (active_p.get("done_days") or [])} | {d_num})
+                database.save_ramp_plans(chat_id, plans)
                 _send_ramp_plan_obj(chat_id, active_p, currency=active_p.get("currency") or info["currency"])
         elif j_act == "ramp_undo" and len(parts) >= 3:
-            active_p = database.get_ramp_plan(chat_id)
+            plans = database.get_ramp_plans(chat_id)
+            d_num = int(parts[2])
+            sid = int(parts[3]) if len(parts) >= 4 else (int(plans[0].get("slot_id") or 1) if plans else 1)
+            active_p = next((p for p in plans if int(p.get("slot_id") or 1) == sid), None)
             if active_p:
-                d_num = int(parts[2])
-                done = sorted({int(x) for x in (active_p.get("done_days") or [])} - {d_num})
-                active_p["done_days"] = done
-                database.save_ramp_plan(chat_id, active_p)
+                active_p["done_days"] = sorted({int(x) for x in (active_p.get("done_days") or [])} - {d_num})
+                database.save_ramp_plans(chat_id, plans)
                 _send_ramp_plan_obj(chat_id, active_p, currency=active_p.get("currency") or info["currency"])
         elif j_act == "ramp_custom":
             JOURNAL_INPUT_STATE[chat_id] = "ramp_custom"
@@ -2508,7 +2592,9 @@ def handle_callback(update, context):
                     frames = build_mtf_frames(ticker, yahoo, df_5m, include_all_tfs=False) if (df_5m is not None and not df_5m.empty) else {}
                     lp = get_live_price(ticker)
                     sr_p = sr_levels.analyze_pair_sr(pair, frames.get("5m"), frames.get("15m"), frames.get("60m"), live_price=lp) if frames else None
-                    _send_signal_chart_async(chat_id, pair, frames.get("5m"), direction=(sr_p or {}).get("recommended_direction"), entry_price=lp, sr_plan=sr_p, tf_label="5M", subtitle="Радар пари", reply_to_message_id=msg_id)
+                    _r_exp = (sr_p or {}).get("recommended_exp")
+                    _r_sub = "Радар пари" + (f" · експ. ~{int(_r_exp)} хв" if _r_exp else "")
+                    _send_signal_chart_async(chat_id, pair, frames.get("5m"), direction=(sr_p or {}).get("recommended_direction"), entry_price=lp, sr_plan=sr_p, tf_label="5M", subtitle=_r_sub, reply_to_message_id=msg_id)
             except Exception:
                 pass
         threading.Thread(target=_run_radar_with_chart, daemon=True).start()
@@ -2530,7 +2616,7 @@ def handle_callback(update, context):
         "stats_clear_ask", "stats_clear_confirm", "db_reset_ask", "db_reset_confirm",
         "autodis_list", "autodis_en", "mute1h", "settings", "set_wr", "set_prune", "set_mintr",
         "set_bt_src", "set_bt_days", "set_conf", "set_cmod", "set_emod", "set_news", "set_tz", "set_minconf", "tog_sr_near",
-        "tgl", "set_queue", "fbt_menu", "fbt_delay", "fbt_run", "fbt_v20", "v20", "del_menu", "del_pruned_ask", "del_pruned_confirm",
+        "tgl", "set_queue", "fbt_menu", "fbt_delay", "fbt_run", "fbt_raw", "fbt_v20", "v20", "del_menu", "del_pruned_ask", "del_pruned_confirm",
         "del_one", "del_one_ok", "del_restore_ask", "del_restore_confirm", "review",
         "set_preset", "set_as_sched", "set_as_off", "set_cd", "radar_ai", "tog_ai_mode",
     ):
@@ -2695,6 +2781,8 @@ def handle_callback(update, context):
             threading.Thread(target=_apply_worker, daemon=True).start()
         elif action == "fbt_run":
             _run_full_backtest_async(query.message.chat_id, include_cp=False)
+        elif action == "fbt_raw":
+            _run_full_backtest_async(chat_id, raw_mode=True)
         elif action == "fbt_v20":
             _run_full_backtest_async(query.message.chat_id, include_cp=True)
         elif action == "v20":
@@ -2990,7 +3078,6 @@ def _v20_menu_keyboard() -> InlineKeyboardMarkup:
         ],
         [
             InlineKeyboardButton("📐 Канали / Фігури", callback_data="v20|patterns"),
-            InlineKeyboardButton("🧪 Бектест V20 (11+8)", callback_data="fbt_v20"),
         ],
         [
             InlineKeyboardButton("📊 Статистика розгону", callback_data="jrn|ramp_stats"),
@@ -3243,13 +3330,39 @@ def handle_v20_command(update, context):
 
 
 def start_v20_alerts_loop():
-    """Proactive high-impact news alerts (15-30 min ahead) & live rolling WR monitor."""
+    """Proactive high-impact news deep-dive alerts (~10 min ahead) with RSS + macro + AI forecast."""
+    def _pair_ctx(p_name: str) -> str:
+        try:
+            frames = _fetch_frames_for_pair(p_name)
+            df5 = frames.get("5m")
+            if df5 is None or df5.empty:
+                return ""
+            regime = v20.classify_pair_regime(df5)
+            last_c = float(df5["close"].iloc[-1])
+            return f"{p_name}: {last_c:.5f}, режим={regime}"
+        except Exception:
+            return ""
     def _loop():
         while True:
             try:
                 chats = list(AUTO_SCAN_CHATS) or list(ALLOWED_CHAT_IDS) or list(ADMIN_IDS)
                 if chats:
-                    alerts = v20.check_upcoming_news_alerts(get_upcoming_news, list(PAIRS_MAP.keys()), database_mod=database)
+                    macro_lbl = ""
+                    try:
+                        mb = cp.get_macro_barometer()
+                        macro_lbl = str((mb or {}).get("summary") or (mb or {}).get("label") or "")
+                    except Exception:
+                        macro_lbl = ""
+                    alerts = v20.check_upcoming_news_alerts(
+                        get_upcoming_news,
+                        list(PAIRS_MAP.keys()),
+                        min_ahead_min=7,
+                        max_ahead_min=14,
+                        database_mod=database,
+                        ai_analyzer_fn=ai_advisor_instance.analyze_upcoming_news,
+                        macro_label=macro_lbl,
+                        pair_context_fn=_pair_ctx,
+                    )
                     for msg in alerts:
                         for cid in chats:
                             try:
@@ -3258,7 +3371,7 @@ def start_v20_alerts_loop():
                                 pass
             except Exception as e:
                 logger.debug(f"V20 alerts loop error: {e}")
-            time.sleep(300)
+            time.sleep(120)
     threading.Thread(target=_loop, daemon=True).start()
 
 

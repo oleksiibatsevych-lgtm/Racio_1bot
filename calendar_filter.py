@@ -92,6 +92,9 @@ def _parse_generic_events(raw_payload) -> list[dict]:
             "title": str(item.get("title") or item.get("name") or item.get("event") or "High Impact News").strip(),
             "dt": dt,
             "exact_time": time_mode == "exact",
+            "impact": imp or "high",
+            "forecast": str(item.get("forecast") or item.get("estimate") or "").strip(),
+            "previous": str(item.get("previous") or item.get("prev") or "").strip(),
         })
     return parsed
 

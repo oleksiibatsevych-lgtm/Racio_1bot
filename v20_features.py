@@ -137,15 +137,54 @@ def _save_sent_news_keys(database_mod, keys: set[tuple[str, str]], now_dt: datet
         pass
 
 
+def fetch_public_fx_rss(currency: str = "", max_items: int = 6, timeout: int = 6) -> list[str]:
+    """Fetch recent public FX headlines from free RSS feeds (best-effort, zero API keys)."""
+    import urllib.request
+    import xml.etree.ElementTree as ET
+    feeds = [
+        "https://www.fxstreet.com/rss/news",
+        "https://www.investing.com/rss/news_1.rss",
+        "https://feeds.finance.yahoo.com/rss/2.0/headline?s=EURUSD=X,GBPUSD=X,USDJPY=X&region=US&lang=en-US",
+    ]
+    ccy = (currency or "").upper().strip()
+    out: list[str] = []
+    seen: set[str] = set()
+    for url in feeds:
+        if len(out) >= max_items:
+            break
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 Racio1bot"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read(200_000)
+            root = ET.fromstring(raw)
+            for item in root.findall(".//item"):
+                t_el = item.find("title")
+                title = (t_el.text or "").strip() if t_el is not None else ""
+                if not title or title in seen:
+                    continue
+                if ccy and ccy not in title.upper() and ccy not in ("USD", "EUR") and len(out) >= 2:
+                    continue
+                seen.add(title)
+                out.append(title[:160])
+                if len(out) >= max_items:
+                    break
+        except Exception:
+            continue
+    return out
+
+
 def check_upcoming_news_alerts(
     get_upcoming_news_fn,
     pairs: list[str],
     now: datetime | None = None,
-    min_ahead_min: int = 12,
-    max_ahead_min: int = 32,
+    min_ahead_min: int = 7,
+    max_ahead_min: int = 14,
     database_mod=None,
+    ai_analyzer_fn=None,
+    macro_label: str = "",
+    pair_context_fn=None,
 ) -> list[str]:
-    """Return list of new alert HTML messages for high-impact news arriving in 12..32 min."""
+    """Return list of new alert HTML messages for high-impact news arriving ~10 min ahead (7..14 min)."""
     now_dt = now or datetime.now(timezone.utc)
     if now_dt.tzinfo is None:
         now_dt = now_dt.replace(tzinfo=timezone.utc)
@@ -187,10 +226,45 @@ def check_upcoming_news_alerts(
                 continue
             seen_events.add(ev_key)
             _SENT_NEWS_KEYS.add(ev_key)
+            forecast = str(ev.get("forecast") or "").strip()
+            previous = str(ev.get("previous") or "").strip()
+            affected = [p for p in pairs if ccy and ccy in p.upper()]
+            ai_block = ""
+            if callable(ai_analyzer_fn):
+                try:
+                    headlines = fetch_public_fx_rss(ccy, max_items=6)
+                    p_ctxs = []
+                    if callable(pair_context_fn):
+                        for ap in affected[:6]:
+                            try:
+                                ctx_s = pair_context_fn(ap)
+                                if ctx_s:
+                                    p_ctxs.append(ctx_s)
+                            except Exception:
+                                pass
+                    ai_txt = ai_analyzer_fn(
+                        event_title=title,
+                        currency=ccy or pair,
+                        forecast=forecast,
+                        previous=previous,
+                        mins_left=int(round(mins_left)),
+                        headlines=headlines,
+                        macro_label=macro_label,
+                        pair_contexts=p_ctxs,
+                    )
+                    if ai_txt:
+                        ai_block = f"\n\n🤖 <b>ШІ-аналіз і прогноз:</b>\n{html.escape(ai_txt)}"
+                except Exception:
+                    ai_block = ""
+            meta_line = ""
+            if forecast or previous:
+                meta_line = f"\nПрогноз: <b>{html.escape(forecast or '—')}</b> · Попереднє: <b>{html.escape(previous or '—')}</b>"
+            aff_line = f"\nЗачеплені пари: <code>{html.escape(', '.join(affected[:8]))}</code>" if affected else ""
             alerts.append(
                 f"📰 <b>ВАЖЛИВА НОВИНА через ~{int(round(mins_left))} хв</b>\n"
-                f"Валюта: <b>{html.escape(ccy or pair)}</b> · {html.escape(title)}\n"
-                f"<i>Порада: уникайте ручних входів за 15 хв до та після виходу.</i>"
+                f"Валюта: <b>{html.escape(ccy or pair)}</b> · {html.escape(title)}"
+                f"{meta_line}{aff_line}{ai_block}\n\n"
+                f"<i>Порада: уникайте входів за 10–15 хв до та після виходу.</i>"
             )
     if alerts:
         _save_sent_news_keys(database_mod, _SENT_NEWS_KEYS, now_dt)

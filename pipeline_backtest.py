@@ -120,6 +120,11 @@ class PairData:
         self.pair = pair
         self.status = dict(status)
         self.disabled = set(disabled)
+        self.raw_bars = int(len(df_1m))
+        try:
+            self.flat_bars = int(((df_1m["high"] - df_1m["low"]).abs() <= 1e-12).sum())
+        except Exception:
+            self.flat_bars = 0
         frames = {"1m": df_1m}
         for name, minutes in TIMEFRAMES[1:]:
             frames[name] = _resample(df_1m, minutes)
@@ -469,6 +474,46 @@ def simulate(datasets: list[PairData], cfg: dict, progress=None) -> tuple[list[d
     return states[0].trades, states[1].trades
 
 
+def simulate_raw(datasets: list[PairData], cfg: dict, progress=None) -> list[dict]:
+    """Сирий незалежний режим: кожен сигнал кожної стратегії на кожній парі
+    з фіксованою експірацією, БЕЗ конфлюенсу, гейтів, S/R, пріоритету чи пауз.
+    Дозволено лише неперекривні угоди в межах однієї пари й стратегії."""
+    delay = int(cfg.get("delay_sec", 15))
+    trades: list[dict] = []
+    n_ds = max(1, len(datasets))
+    for i, data in enumerate(datasets, 1):
+        if progress:
+            progress(f"сирий режим {i}/{n_ds}: {data.pair}")
+        next_free: dict[str, int] = {}
+        for t in data.fresh_times().tolist():
+            minute_idx = data.minute_index(t)
+            if minute_idx < 0:
+                continue
+            raw = data.candidates_at(t)
+            if not raw:
+                continue
+            entry_p = data.price(minute_idx, delay)
+            for cand in raw:
+                key = cand["strategy"]
+                if t < next_free.get(key, -1):
+                    continue
+                exp = int(get_strategy_expiration({"strategy": key, "tf_minutes": cand.get("tf_minutes")}))
+                exit_idx = data.minute_index(t + exp * 60)
+                if exit_idx < 0:
+                    continue
+                win_main = _outcome(cand["signal"], entry_p, data.price(exit_idx, delay))
+                next_free[key] = t + exp * 60
+                trades.append({
+                    "t": t, "pair": data.pair, "strategy": key, "tf": cand["tf"],
+                    "signal": cand["signal"], "exp": exp,
+                    "win": win_main,
+                    "win_ideal": _outcome(cand["signal"], data.price(minute_idx, 0), data.price(exit_idx, 0)),
+                    "win_dyn": win_main,
+                    "win_fix": win_main,
+                })
+    return trades
+
+
 # ---------------------------------------------------------------- статистика та відбір
 def _wl(trades, field="win") -> tuple[int, int]:
     decided = [t[field] for t in trades if t.get(field) is not None]
@@ -736,17 +781,41 @@ def run(job: dict, loader=load_1m, progress=lambda _msg: None) -> dict:
                 ds.inject_cross_signals(x_all.get(ds.pair, {}))
     for ds in datasets:
         ds.close5_series = None
-    manual, auto = simulate(datasets, cfg, progress)
+    raw_mode = bool(job.get("raw_mode", False))
+    if raw_mode:
+        manual = simulate_raw(datasets, cfg, progress)
+        auto = []
+    else:
+        manual, auto = simulate(datasets, cfg, progress)
     sel = select_segments(manual, cfg["payout"])
+    agg_db: dict[tuple[str, str], list[int]] = {}
+    for tr in manual:
+        if tr.get("win") is None:
+            continue
+        k = (str(tr["pair"]), str(tr["strategy"]))
+        rec = agg_db.setdefault(k, [0, 0])
+        rec[1] += 1
+        if tr["win"]:
+            rec[0] += 1
+    bt_db_rows = [{"pair": p, "strategy": s, "wins": w, "total": t} for (p, s), (w, t) in agg_db.items()]
+    total_raw = sum(getattr(ds, "raw_bars", 0) for ds in datasets)
+    total_flat = sum(getattr(ds, "flat_bars", 0) for ds in datasets)
     info = {
         "payout": cfg["payout"], "delay_sec": int(cfg.get("delay_sec", 15)), "pairs": len(datasets), "days": days,
-        "source": ", ".join(sorted(sources)), "mode": cfg["conflict_mode"], "threshold": cfg["confluence_threshold"],
-        "expiry": cfg["expiry_mode"], "sr": bool(cfg.get("sr_filter")),
+        "source": ", ".join(sorted(sources)), "mode": ("RAW" if raw_mode else cfg["conflict_mode"]),
+        "threshold": cfg["confluence_threshold"], "expiry": ("FIX" if raw_mode else cfg["expiry_mode"]),
+        "sr": (False if raw_mode else bool(cfg.get("sr_filter"))),
+        "raw_bars": total_raw, "flat_bars": total_flat, "raw_mode": raw_mode,
     }
+    report_txt = format_report(manual, auto, sel, info)
+    if total_raw > 0:
+        pct_flat = (total_flat / total_raw) * 100.0
+        report_txt += f"\n🕯 <b>Якість свічок:</b> всього 1m={total_raw:,}, пласких/порожніх={total_flat:,} ({pct_flat:.1f}%)"
     return {
         "ok": True,
-        "report": format_report(manual, auto, sel, info),
+        "report": report_txt,
         "csv": build_csv(sel),
+        "bt_db_rows": bt_db_rows,
         "approved": sel["approved"],
         "pruned_pairs": sel.get("pruned_pairs", []),
         "best_expiry": sel.get("best_expiry", {}),
