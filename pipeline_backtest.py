@@ -1065,10 +1065,10 @@ def _mode_lines(title: str, trades: list[dict], market_days: float, be: float) -
     ]
 
 
-def format_report(manual: list[dict], auto: list[dict], sel: dict, info: dict, mtf_sel: dict | None = None) -> str:
+def format_report(manual: list[dict], auto: list[dict], sel: dict, info: dict, mtf_sel: dict | None = None, manual_stats: dict | None = None) -> str:
     delay = info["delay_sec"]
     be = 0.50
-    market_days = len({t["t"] // 86400 for t in manual}) or 1
+    market_days = (manual_stats["market_days"] if manual_stats else len({t["t"] // 86400 for t in manual})) or 1
     tier_lbl = BT_TIER_LABELS.get(sel.get("bt_tier", "v24"), sel.get("bt_tier", "v24"))
     lines = [
         "🧪 <b>Повний бектест V25 (Walk-Forward + Експ ≤4 год + MTF)</b>",
@@ -1079,16 +1079,39 @@ def format_report(manual: list[dict], auto: list[dict], sel: dict, info: dict, m
     ]
     if sel.get("split_info"):
         lines.append(f"📐 Walk-Forward: <b>{html.escape(sel['split_info'])}</b>")
-    lines += _mode_lines("Ручний запуск (усі сигнали)", manual, market_days, be)
-    lines.append("")
-    lines += _mode_lines("Автоскан (з фільтром впевненості та паузами)", auto, market_days, be)
+    if manual_stats is not None:
+        mw, mn = manual_stats["wins"], manual_stats["total"]
+        miw, min_ = manual_stats["ideal_wins"], manual_stats["ideal_total"]
+        if mn:
+            lo, hi = wilson_bounds(mw, mn)
+            ico = "🟢" if mw / mn >= be else "🔴"
+            lines += [
+                f"<b>Ручний запуск (усі сигнали)</b>: {mn} угод · ≈{mn / max(market_days, 1.0):.1f} на торговий день",
+                f"{ico} Із затримкою: <b>{_wr_text(mw, mn)}</b> · інтервал {lo * 100:.1f}–{hi * 100:.1f}%",
+                f"▫️ Без затримки (недосяжний ідеал): {_wr_text(miw, min_)}",
+            ]
+        else:
+            lines.append("<b>Ручний запуск (усі сигнали):</b> угод немає")
+        lines.append("")
+        lines += _mode_lines("Автоскан (з фільтром впевненості та паузами)", auto, market_days, be)
+        by_exp = manual_stats.get("by_exp") or {}
+        if by_exp:
+            lines.append("\n⏱ <b>За експірацією (ручний, із затримкою):</b>")
+            for exp in sorted(by_exp.keys()):
+                wins, total = by_exp[exp]
+                if total:
+                    lines.append(f"{'🟢' if wins / total >= be else '🔴'} {exp} хв: {_wr_text(wins, total)}")
+    else:
+        lines += _mode_lines("Ручний запуск (усі сигнали)", manual, market_days, be)
+        lines.append("")
+        lines += _mode_lines("Автоскан (з фільтром впевненості та паузами)", auto, market_days, be)
 
-    if manual:
-        lines.append("\n⏱ <b>За експірацією (ручний, із затримкою):</b>")
-        for exp in sorted({t["exp"] for t in manual}):
-            wins, total = _wl([t for t in manual if t["exp"] == exp])
-            if total:
-                lines.append(f"{'🟢' if wins / total >= be else '🔴'} {exp} хв: {_wr_text(wins, total)}")
+        if manual:
+            lines.append("\n⏱ <b>За експірацією (ручний, із затримкою):</b>")
+            for exp in sorted({t["exp"] for t in manual}):
+                wins, total = _wl([t for t in manual if t["exp"] == exp])
+                if total:
+                    lines.append(f"{'🟢' if wins / total >= be else '🔴'} {exp} хв: {_wr_text(wins, total)}")
 
     wd_all, nd_all = sel.get("dyn_total", (0, 0))
     wf_all, nf_all = sel.get("fix_total", (0, 0))
@@ -1175,6 +1198,130 @@ def build_csv(sel: dict) -> str:
     return buf.getvalue()
 
 
+
+def _merge_pair_sels(sels: list[dict], bt_tier: str, wf_mode: bool) -> dict:
+    """Зливає результати select_segments() по окремих парах у єдину зведену структуру (мінімум RAM)."""
+    if not sels:
+        return select_segments([], 0.85, wf_mode=wf_mode, bt_tier=bt_tier)
+    pair_rows: list[dict] = []
+    best_expiry: dict = {}
+    best_exp_min: dict = {}
+    strat_agg: dict[str, list] = {}
+    dis_wr = dis_streak = dis_small = 0
+    dyn_w = dyn_n = fix_w = fix_n = 0
+    max_ls = 0
+    split_info = ""
+    for s in sels:
+        if not split_info and s.get("split_info"):
+            split_info = s["split_info"]
+        pair_rows.extend(s.get("pair_rows", []))
+        best_expiry.update(s.get("best_expiry", {}))
+        best_exp_min.update(s.get("best_exp_min", {}))
+        dis_wr += int(s.get("dis_wr", 0))
+        dis_streak += int(s.get("dis_streak", 0))
+        dis_small += int(s.get("dis_small", 0))
+        dw, dn = s.get("dyn_total", (0, 0))
+        fw, fn = s.get("fix_total", (0, 0))
+        dyn_w += dw; dyn_n += dn
+        fix_w += fw; fix_n += fn
+        max_ls = max(max_ls, int(s.get("max_loss_streak", 0)))
+        for sr in s.get("strategy_rows", []):
+            rec = strat_agg.setdefault(sr["strategy"], [0, 0, 0, 0])
+            rec[0] += int(sr["wins"])
+            rec[1] += int(sr["total"])
+            rec[2] = max(rec[2], int(sr["max_loss_streak"]))
+            rec[3] += int(sr["approved_pairs"])
+
+    pair_rows.sort(key=lambda r: (not r["approved"], -(r["oos_wr"] if r["oos_wr"] is not None else -1), -r["wilson_lb95"], -r["wr"], -r["total"]))
+    approved_pairs = [[r["pair"], r["strategy"]] for r in pair_rows if r["approved"]]
+    pruned_pairs = [[r["pair"], r["strategy"]] for r in pair_rows if not r["approved"]]
+    approved_strats = sorted({st for _p, st in approved_pairs})
+
+    strategy_rows = []
+    for skey, (sw, sn, smls, ok_cnt) in sorted(strat_agg.items()):
+        if sn == 0:
+            continue
+        lb95, _ = wilson_bounds(sw, sn, z=1.96)
+        strategy_rows.append({
+            "strategy": skey,
+            "wins": sw,
+            "total": sn,
+            "wr": round(sw / sn * 100, 2),
+            "wilson_lb95": round(lb95 * 100, 2),
+            "max_loss_streak": smls,
+            "approved_pairs": ok_cnt,
+            "approved": ok_cnt > 0,
+        })
+    strategy_rows.sort(key=lambda r: (not r["approved"], -r["approved_pairs"], -r["wr"], -r["total"]))
+
+    overall_w = sum(r["wins"] for r in pair_rows)
+    overall_n = sum(r["total"] for r in pair_rows)
+    app_w = sum(r["wins"] for r in pair_rows if r["approved"])
+    app_n = sum(r["total"] for r in pair_rows if r["approved"])
+    oos_all_w = sum(r["oos_wins"] for r in pair_rows)
+    oos_all_n = sum(r["oos_total"] for r in pair_rows)
+    oos_app_w = sum(r["oos_wins"] for r in pair_rows if r["approved"])
+    oos_app_n = sum(r["oos_total"] for r in pair_rows if r["approved"])
+    use_wf = bool(wf_mode and any(s.get("wf_mode") for s in sels))
+    return {
+        "rows": pair_rows,
+        "pair_rows": pair_rows,
+        "strategy_rows": strategy_rows,
+        "approved": approved_pairs,
+        "approved_candidates": approved_pairs,
+        "approved_strats": approved_strats,
+        "pruned_pairs": pruned_pairs,
+        "dis_wr": dis_wr,
+        "dis_streak": dis_streak,
+        "dis_small": dis_small,
+        "tested": len(pair_rows),
+        "chosen": len(approved_pairs),
+        "honest": (oos_app_w, oos_app_n) if (use_wf and oos_app_n > 0) else (app_w, app_n),
+        "base_b": (overall_w, overall_n),
+        "final_b": (app_w, app_n),
+        "oos_base": (oos_all_w, oos_all_n),
+        "oos_approved": (oos_app_w, oos_app_n),
+        "blind_oos": bool(use_wf and bt_tier != "oos57"),
+        "passed": len(approved_pairs) > 0,
+        "best_expiry": best_expiry,
+        "best_exp_min": best_exp_min,
+        "dyn_total": (dyn_w, dyn_n),
+        "fix_total": (fix_w, fix_n),
+        "max_loss_streak": max_ls,
+        "bt_tier": bt_tier,
+        "wf_mode": use_wf,
+        "split_info": split_info,
+    }
+
+
+def _accum_manual_stats(stats: dict, trades: list[dict], agg_db: dict[tuple[str, str], list[int]]):
+    days_set = stats["days_set"]
+    by_exp = stats["by_exp"]
+    for tr in trades:
+        days_set.add(tr["t"] // 86400)
+        wi = tr.get("win_ideal")
+        if wi is not None:
+            stats["ideal_total"] += 1
+            if wi:
+                stats["ideal_wins"] += 1
+        w = tr.get("win")
+        if w is None:
+            continue
+        stats["total"] += 1
+        if w:
+            stats["wins"] += 1
+        exp = int(tr.get("exp", 0))
+        er = by_exp.setdefault(exp, [0, 0])
+        er[1] += 1
+        if w:
+            er[0] += 1
+        k = (str(tr["pair"]), str(tr["strategy"]))
+        rec = agg_db.setdefault(k, [0, 0])
+        rec[1] += 1
+        if w:
+            rec[0] += 1
+
+
 # ---------------------------------------------------------------- запуск
 def run(job: dict, loader=load_1m, progress=lambda _msg: None) -> dict:
     cfg = dict(job["cfg"])
@@ -1191,60 +1338,98 @@ def run(job: dict, loader=load_1m, progress=lambda _msg: None) -> dict:
     if bt_tier not in BT_TIERS:
         bt_tier = "v24"
 
-    datasets, sources = [], set()
-    for n, pair in enumerate(pairs, 1):
-        progress(f"завантаження та сигнали {n}/{len(pairs)}: {pair}")
-        df, source = loader(pair, days)
-        if df is None or len(df) < 2000:
-            continue
-        sources.add(source)
-        datasets.append(PairData(pair, df, status, disabled.get(pair, ()), raw_mode=raw_mode, mtf_cp=mtf_cp))
-        del df
-        gc.collect()
-    if not datasets:
-        return {"ok": False, "error": "Не вдалося отримати 1-хвилинну історію. Перевірте, що встановлено dukascopy-python і є доступ до мережі."}
-
-    if any(status.get(k, False) for k in XPR_META):
-        progress("крос-парні сигнали (21 пара)")
-        c5_map = {ds.pair: ds.close5_series for ds in datasets if ds.close5_series is not None}
-        if len(c5_map) >= 6:
-            x_all = compute_cross_signals(c5_map)
-            for ds in datasets:
-                ds.inject_cross_signals(x_all.get(ds.pair, {}))
-    for ds in datasets:
-        ds.close5_series = None
+    sources = set()
+    agg_db: dict[tuple[str, str], list[int]] = {}
+    total_raw = 0
+    total_flat = 0
+    manual_stats = None
+    manual: list[dict] = []
+    auto: list[dict] = []
 
     if raw_mode:
-        manual, mtf_trades = simulate_raw(datasets, cfg, progress, wf_exp_grid=wf_mode)
-        auto = []
+        # Потокова обробка по 1 парі: пікова пам'ять ~250–350 МБ замість ~6 ГБ (під 1 ГБ VPS).
+        pair_sels: list[dict] = []
+        mtf_sels: list[dict] = []
+        manual_stats = {
+            "wins": 0, "total": 0, "ideal_wins": 0, "ideal_total": 0,
+            "by_exp": {}, "days_set": set(),
+        }
+        n_loaded = 0
+        for n, pair in enumerate(pairs, 1):
+            progress(f"потоково {n}/{len(pairs)}: {pair}")
+            df, source = loader(pair, days)
+            if df is None or len(df) < 2000:
+                continue
+            sources.add(source)
+            n_loaded += 1
+            ds = PairData(pair, df, status, disabled.get(pair, ()), raw_mode=True, mtf_cp=mtf_cp)
+            del df
+            total_raw += int(getattr(ds, "raw_bars", 0))
+            total_flat += int(getattr(ds, "flat_bars", 0))
+            p_trades, p_mtf = simulate_raw([ds], cfg, progress=None, wf_exp_grid=wf_mode)
+            _accum_manual_stats(manual_stats, p_trades, agg_db)
+            if p_trades:
+                pair_sels.append(select_segments(p_trades, cfg["payout"], wf_mode=wf_mode, bt_tier=bt_tier))
+            if p_mtf:
+                mtf_sels.append(select_segments(p_mtf, cfg["payout"], wf_mode=wf_mode, bt_tier="lb50"))
+            del p_trades, p_mtf, ds
+            gc.collect()
+        if n_loaded == 0:
+            return {"ok": False, "error": "Не вдалося отримати 1-хвилинну історію. Перевірте, що встановлено dukascopy-python і є доступ до мережі."}
+        progress("згортання статистики та формування звіту...")
+        manual_stats["market_days"] = len(manual_stats.pop("days_set")) or 1
+        manual_stats["by_exp"] = {k: tuple(v) for k, v in manual_stats["by_exp"].items()}
+        sel = _merge_pair_sels(pair_sels, bt_tier=bt_tier, wf_mode=wf_mode)
+        mtf_sel = _merge_pair_sels(mtf_sels, bt_tier="lb50", wf_mode=wf_mode) if mtf_sels else None
+        n_pairs_ok = n_loaded
     else:
+        datasets = []
+        for n, pair in enumerate(pairs, 1):
+            progress(f"завантаження та сигнали {n}/{len(pairs)}: {pair}")
+            df, source = loader(pair, days)
+            if df is None or len(df) < 2000:
+                continue
+            sources.add(source)
+            datasets.append(PairData(pair, df, status, disabled.get(pair, ()), raw_mode=False, mtf_cp=mtf_cp))
+            del df
+            gc.collect()
+        if not datasets:
+            return {"ok": False, "error": "Не вдалося отримати 1-хвилинну історію. Перевірте, що встановлено dukascopy-python і є доступ до мережі."}
+        if any(status.get(k, False) for k in XPR_META):
+            progress("крос-парні сигнали (21 пара)")
+            c5_map = {ds.pair: ds.close5_series for ds in datasets if ds.close5_series is not None}
+            if len(c5_map) >= 6:
+                x_all = compute_cross_signals(c5_map)
+                for ds in datasets:
+                    ds.inject_cross_signals(x_all.get(ds.pair, {}))
+        for ds in datasets:
+            ds.close5_series = None
         manual, auto = simulate(datasets, cfg, progress)
-        mtf_trades = []
+        progress("згортання статистики та формування звіту...")
+        sel = select_segments(manual, cfg["payout"], wf_mode=wf_mode, bt_tier=bt_tier)
+        mtf_sel = None
+        for tr in manual:
+            if tr.get("win") is None:
+                continue
+            k = (str(tr["pair"]), str(tr["strategy"]))
+            rec = agg_db.setdefault(k, [0, 0])
+            rec[1] += 1
+            if tr["win"]:
+                rec[0] += 1
+        total_raw = sum(getattr(ds, "raw_bars", 0) for ds in datasets)
+        total_flat = sum(getattr(ds, "flat_bars", 0) for ds in datasets)
+        n_pairs_ok = len(datasets)
 
-    sel = select_segments(manual, cfg["payout"], wf_mode=wf_mode, bt_tier=bt_tier)
-    mtf_sel = select_segments(mtf_trades, cfg["payout"], wf_mode=wf_mode, bt_tier="lb50") if mtf_trades else None
-
-    agg_db: dict[tuple[str, str], list[int]] = {}
-    for tr in manual:
-        if tr.get("win") is None:
-            continue
-        k = (str(tr["pair"]), str(tr["strategy"]))
-        rec = agg_db.setdefault(k, [0, 0])
-        rec[1] += 1
-        if tr["win"]:
-            rec[0] += 1
     bt_db_rows = [{"pair": p, "strategy": s, "wins": w, "total": t} for (p, s), (w, t) in agg_db.items()]
-    total_raw = sum(getattr(ds, "raw_bars", 0) for ds in datasets)
-    total_flat = sum(getattr(ds, "flat_bars", 0) for ds in datasets)
     info = {
-        "payout": cfg["payout"], "delay_sec": int(cfg.get("delay_sec", 15)), "spread_pips": float(BT_SPREAD_PIPS), "pairs": len(datasets), "days": days,
+        "payout": cfg["payout"], "delay_sec": int(cfg.get("delay_sec", 15)), "spread_pips": float(BT_SPREAD_PIPS), "pairs": n_pairs_ok, "days": days,
         "source": ", ".join(sorted(sources)), "mode": ("RAW" if raw_mode else cfg["conflict_mode"]),
         "threshold": cfg["confluence_threshold"], "expiry": ("FIX≤4г" if raw_mode else cfg["expiry_mode"]),
         "sr": (False if raw_mode else bool(cfg.get("sr_filter"))),
         "raw_bars": total_raw, "flat_bars": total_flat, "raw_mode": raw_mode,
         "wf_mode": wf_mode, "mtf_cp": mtf_cp, "bt_tier": bt_tier, "max_exp_min": MAX_EXP_MIN,
     }
-    report_txt = format_report(manual, auto, sel, info, mtf_sel=mtf_sel)
+    report_txt = format_report(manual, auto, sel, info, mtf_sel=mtf_sel, manual_stats=manual_stats)
     if total_raw > 0:
         pct_flat = (total_flat / total_raw) * 100.0
         report_txt += f"\n🕯 <b>Якість свічок:</b> всього 1m={total_raw:,}, пласких/порожніх={total_flat:,} ({pct_flat:.1f}%)"
