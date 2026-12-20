@@ -778,3 +778,4 @@ def compare_bot_vs_manual(trades: list[dict], bot_signals: list[dict], tolerance
         return {"total": len(lst), "wins": w, "losses": l, "wr": round(wr, 1), "pnl": round(pnl, 2)}
 
     return {"bot": _agg(bot_t), "manual": _agg(man_t)}
+

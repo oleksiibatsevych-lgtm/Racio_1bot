@@ -1,6 +1,6 @@
 # Racio_1bot (Python)
 
-Telegram-бот для бінарних опціонів на 21 forex-парі: 157+ стратегій, S/R-радар, quality gate, бектест/Lab, AI-розбір угод.
+Telegram-бот для бінарних опціонів на 21 forex-парі: 154 зареєстровані стратегії, S/R-радар, quality gate, бектест/Lab, AI-розбір угод.
 
 ## Запуск
 
@@ -10,23 +10,32 @@ cp .env.example .env   # заповніть TELEGRAM_TOKEN, DATABASE_URL, ADMIN_
 python bot.py
 ```
 
-Python 3.11+ (див. `runtime.txt`), БД — PostgreSQL.
+Python 3.11+ (див. `runtime.txt`), БД — PostgreSQL. `.env.example` синхронізований з дефолтами `config.py`.
 
-## Що нового у v6.1
+## Що нового у v25 (за результатами аудиту)
 
-| Функція | Файл | Керування (.env) |
+| Зміна | Де | Керування |
 |---|---|---|
-| Конфлюенс із лімітом на «родину» стратегій + режимне зважування (тренд/рейндж) | `strategy_engine.py` | `CONFLUENCE_FAMILY_CAP`, `CONFLUENCE_REGIME_WEIGHTING` |
-| Живий S/R-фільтр (вето біля рівня, примітка-буст) | `sr_levels.py`, `bot.py` | `SR_LIVE_FILTER_ENABLED`, `SR_VETO_ATR`, `SR_BOOST_ATR` |
-| Anti-Tilt (пауза автосканa після серії збитків; ручний скан не блокується) | `quality_gate.py`, `bot.py` | `ANTI_TILT_MAX_STREAK`, `ANTI_TILT_PAUSE_MIN` |
-| Meta-ML (логістична регресія на live-угодах, вмикається сама лише якщо OOS краще за baseline) | `meta_filter.py`, `bot.py` | `META_FILTER_*` |
-| Purged walk-forward (OOS@60% / OOS@75% з ембарго) у звітах бектесту | `backtest.py` | `WF_EMBARGO_MIN` |
-| Команда `/health` | `bot.py` | — |
+| **Сліпий відбір сегментів**: критерії схвалення (WR, стрік, місячна стабільність, TOP-5) рахуються лише на TRAIN; OOS — лише перевірка. Режим `oos57` позначається в звіті як «оптимістичний» | `pipeline_backtest.select_segments` | `bt_tier` у Lab |
+| **Модель витрат**: штраф входу (спред/різниця котирувань) у всіх симуляціях бектесту | `pipeline_backtest.py`, `config.py` | `BT_SPREAD_PIPS` (0.6 пп) |
+| **Калібрування впевненості**: індекс зберігається разом із сигналом; `/calib` показує реальний WR по кошиках із Wilson-межами; беззбиток береться з виплати (54.05% при 85%), а не 50% | `calibration.py`, `telegram_views.py`, `database.py` | `/calib` |
+| **Джерело ціни виходу** фіксується для кожної угоди; `/calib` показує WR по джерелах (змішані джерела зміщують результат) | `bot.get_exit_price`, `database.py` | `/calib` |
+| Виправлено: «Бот vs Вручну» нічого не зіставляв (у вибірці не було напрямку сигналу) | `database.get_recent_closed_signals` | — |
+| Пул з'єднань Postgres із перевіркою живості (сумісно з Neon) | `database.get_connection` | `DB_POOL_MAX`, `DB_POOL_DISABLED` |
+| Мовчазні `except Exception: pass` у `bot.py` тепер пишуть у debug-лог | `bot.py` | `LOG_LEVEL`/logging |
+| Meta-ML отримує беззбиток за виплатою, а не 0.50 | `bot.py` | — |
 
-Усе вимикається через `.env`; нових залежностей немає.
-
-## Тести
+## Перевірки
 
 ```bash
-python -m unittest test_v6_filters
+python -m unittest tests.test_v25          # відбір, витрати, калібрування, причинність
+python tools/causality_check.py --cuts 6   # сигнал на повній історії == сигнал на обрізаній (live-паритет)
 ```
+
+`causality_check` на синтетичних даних: 111 з 154 стратегій дали сигнали, розбіжностей (перемальовування/заглядання вперед) не знайдено. Решта стратегій потребують крос-пар/HTF-контексту — перевіряйте їх на реальній історії.
+
+## Відомі обмеження
+
+- Бектест на Dukascopy, а торгівля — на котируваннях брокера: різницю калібруйте через `BT_SPREAD_PIPS`.
+- `python-telegram-bot` 13.15 — застаріла гілка (міграція на v21+ вимагає переписування хендлерів на async).
+- Поріг схвалення `v24` (WR ≥ 50%) нижчий за беззбиток (54.05% при виплаті 85%) — залишено навмисно; для суворішого відбору використовуйте `med`/`lb50`/`oos57`.

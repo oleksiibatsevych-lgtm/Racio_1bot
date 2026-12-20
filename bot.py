@@ -137,6 +137,8 @@ TOGGLES = {
 
 BT_DELAYS = ("5", "15", "30", "45", "60")  # секунд від закриття свічки до відкриття угоди вручну
 FULL_BACKTEST_TIMEOUT_SEC = 12 * 3600
+BT_TIERS = ("v24", "med", "lb50", "oos57", "top5")
+BT_TIER_SHORT = {"v24": "WR≥50%", "med": "WR≥55%", "lb50": "LB≥50%", "oos57": "OOS≥57%", "top5": "TOP-5"}
 
 
 def _pair_strategies_header(pair: str) -> str:
@@ -211,14 +213,14 @@ def _record_pair_outcome(pair_name: str, result: str, chat_id=None):
         try:
             bot.send_message(chat_id=chat_id, text=f"⏸ <b>Охолодження пари {html.escape(key)}:</b> {triggered_streak} LOSS поспіль → пауза на {cd_mins} хв.", parse_mode="HTML")
         except Exception:
-            pass
+            logger.debug("ignored exception", exc_info=True)
         if rt.get("ai_mode", "on") != "off" and (ai_advisor_instance.api_key or ai_advisor_instance.openrouter_key):
             def _send_tilt_coach():
                 try:
                     msg = ai_advisor_instance.anti_tilt_coach(key, triggered_streak, _today_stats_line(chat_id))
                     bot.send_message(chat_id=chat_id, text=f"🧠 <b>Порада коуча:</b> {html.escape(msg)}", parse_mode="HTML")
                 except Exception:
-                    pass
+                    logger.debug("ignored exception", exc_info=True)
             threading.Thread(target=_send_tilt_coach, daemon=True).start()
 
 
@@ -263,6 +265,9 @@ def _get_runtime_settings():
         "ai_mode": "on",
         "queue_wait": 5,
         "bt_delay": 15,
+        "bt_tier": "v24",
+        "bt_wf_mode": True,
+        "bt_mtf_cp": True,
     }
     defaults.update({key: default for key, (_, default) in TOGGLES.items()})
     try:
@@ -279,6 +284,12 @@ def _get_runtime_settings():
             defaults["bt_source"] = raw["bt_source"]
         if "bt_days" in raw:
             defaults["bt_days"] = int(float(raw["bt_days"]))
+        if raw.get("bt_tier") in BT_TIERS:
+            defaults["bt_tier"] = raw["bt_tier"]
+        if "bt_wf_mode" in raw:
+            defaults["bt_wf_mode"] = raw["bt_wf_mode"] == "1"
+        if "bt_mtf_cp" in raw:
+            defaults["bt_mtf_cp"] = raw["bt_mtf_cp"] == "1"
         if "confluence_threshold" in raw:
             defaults["confluence_threshold"] = float(raw["confluence_threshold"])
         if raw.get("conflict_mode") in CONFLUENCE_MODES:
@@ -313,7 +324,7 @@ def _get_runtime_settings():
         if str(raw.get("bt_delay")) in BT_DELAYS:
             defaults["bt_delay"] = int(raw["bt_delay"])
     except Exception:
-        pass
+        logger.debug("ignored exception", exc_info=True)
     return defaults
 
 
@@ -359,7 +370,7 @@ def access_gate(update, context):
         elif update.effective_message is not None and getattr(chat, "type", "") == "private":
             update.effective_message.reply_text(f"⛔ Приватний бот. Ваш ID: {uid}")
     except Exception:
-        pass
+        logger.debug("ignored exception", exc_info=True)
     raise DispatcherHandlerStop()
 
 
@@ -372,7 +383,7 @@ def require_admin(update):
         try:
             cq.answer("⛔ Ця дія доступна лише адміністратору.", show_alert=True)
         except Exception:
-            pass
+            logger.debug("ignored exception", exc_info=True)
     elif getattr(update, "effective_message", None):
         update.effective_message.reply_text("⛔ Ця дія доступна лише адміністратору.")
     return False
@@ -466,7 +477,7 @@ def fetch_finnhub_candles(symbol, resolution="1", count_candles=500):
                 df.dropna(subset=["open", "high", "low", "close"], inplace=True)
                 return _closed_only(df, _interval_minutes("1m" if resolution == "1" else "5m"), end_time)
     except Exception:
-        pass
+        logger.debug("ignored exception", exc_info=True)
     return pd.DataFrame()
 
 
@@ -505,7 +516,7 @@ def fetch_yahoo_fallback(ticker, interval="1m", range_period="5d"):
                 _YAHOO_CACHE[cache_key] = (started, cleaned)
             return cleaned.copy()
     except Exception:
-        pass
+        logger.debug("ignored exception", exc_info=True)
     if BIQUOTE_ENABLED:
         pair_clean = normalize_pair_name(ticker)
         if pair_clean:
@@ -542,7 +553,7 @@ def prefetch_yahoo_batch(interval="1m", range_period="5d"):
                 if not cleaned.empty:
                     _YAHOO_CACHE[(needed[0], interval)] = (stamp, cleaned)
     except Exception:
-        pass
+        logger.debug("ignored exception", exc_info=True)
 
 
 def resample_candles(df_1m, rule):
@@ -557,9 +568,15 @@ def _candle_exit(df, minute, expires_at):
     return float(df.loc[minute, col])
 
 
+_EXIT_SRC = threading.local()
+
+
 def get_exit_price(ticker, expires_at, name=""):
+    """Ціна виходу + джерело у _EXIT_SRC.value (finnhub_tick / finnhub_quote / tick_candle / yahoo / biquote)."""
+    _EXIT_SRC.value = None
     exact = get_price_at(ticker, expires_at.replace(tzinfo=timezone.utc).timestamp())
     if exact:
+        _EXIT_SRC.value = "finnhub_tick"
         return float(exact)
     quote = get_live_quote(ticker)
     now = get_utc_now()
@@ -567,19 +584,23 @@ def get_exit_price(ticker, expires_at, name=""):
         price, ts = quote
         quote_time = datetime.fromtimestamp(ts, timezone.utc).replace(tzinfo=None)
         if price > 0 and 0 <= (now - quote_time).total_seconds() <= 20 and abs((quote_time - expires_at).total_seconds()) <= 20:
+            _EXIT_SRC.value = "finnhub_quote"
             return float(price)
     minute = pd.Timestamp(expires_at).floor("min")
     ticks = tick_candles.get_1m(ticker, now_ts=now.replace(tzinfo=timezone.utc).timestamp())
     if ticks is not None and not ticks.empty and minute in ticks.index and ticks.loc[minute, "volume"] > 0 and minute + pd.Timedelta(minutes=1) <= now:
+        _EXIT_SRC.value = "tick_candle"
         return _candle_exit(ticks, minute, expires_at)
     yahoo_ticker = normalize_yahoo_ticker(ticker, name)
     if yahoo_ticker:
         df_yf = fetch_yahoo_fallback(yahoo_ticker, interval="1m", range_period="1d")
         if df_yf is not None and not df_yf.empty and minute in df_yf.index and minute + pd.Timedelta(minutes=1) <= now:
+            _EXIT_SRC.value = "yahoo"
             return _candle_exit(df_yf, minute, expires_at)
     if BIQUOTE_ENABLED and abs((now - expires_at).total_seconds()) <= 15:
         bq_p = fetch_biquote_quote(name or ticker, allow_stale=False)
         if bq_p:
+            _EXIT_SRC.value = "biquote"
             return float(bq_p)
     return None
 
@@ -591,7 +612,7 @@ def schedule_signal_timer(sig_id, timestamp_val, expiration_mins):
         t.daemon = True
         t.start()
     except Exception:
-        pass
+        logger.debug("ignored exception", exc_info=True)
 
 
 def _recover_pending_timers():
@@ -602,7 +623,7 @@ def _recover_pending_timers():
             t.daemon = True
             t.start()
     except Exception:
-        pass
+        logger.debug("ignored exception", exc_info=True)
 
 
 def start_background_checker():
@@ -614,7 +635,7 @@ def start_background_checker():
                     if get_utc_now() >= expiry:
                         process_signal_expiration(row["id"])
             except Exception:
-                pass
+                logger.debug("ignored exception", exc_info=True)
             time.sleep(20)
     threading.Thread(target=loop, daemon=True).start()
 
@@ -650,7 +671,7 @@ def start_auto_scanner_loop():
                                 try:
                                     bot.send_message(chat_id=chat_id, text=f"🛑 <b>{html.escape(tilt_reason)}</b>\nАвтоскан призупинено. Ручний «📡 Сигнал зараз» працює.", parse_mode="HTML")
                                 except Exception:
-                                    pass
+                                    logger.debug("ignored exception", exc_info=True)
                         time.sleep(max(1.0, (60.0 + float(_get_runtime_settings().get("autoscan_offset_sec", 1))) - (time.time() % 60)))
                         continue
                     _warm_scan_caches()
@@ -660,9 +681,9 @@ def start_auto_scanner_loop():
                                 try:
                                     f.result(timeout=30)
                                 except Exception:
-                                    pass
+                                    logger.debug("ignored exception", exc_info=True)
             except Exception:
-                pass
+                logger.debug("ignored exception", exc_info=True)
             time.sleep(max(1.0, (60.0 + float(_get_runtime_settings().get("autoscan_offset_sec", 1))) - (time.time() % 60)))
     threading.Thread(target=loop, daemon=True).start()
 
@@ -690,7 +711,7 @@ def _sync_auto_disable_events(events, notify_chat_id=None, wr_threshold=None):
         try:
             bot.send_message(chat_id=notify_chat_id, text=f"🛡 <b>Авто-контроль (&lt;{th * 100:.0f}% WR):</b>\n{summary}", parse_mode="HTML")
         except Exception:
-            pass
+            logger.debug("ignored exception", exc_info=True)
     return summary
 
 
@@ -702,7 +723,7 @@ def _apply_live_auto_disable(sig):
         events = database.evaluate_and_apply_auto_disable(source="LIVE", pair_filter=sig.get("ticker"), strategy_filter=sig.get("strategy"), threshold=rt["wr_threshold"])
         _sync_auto_disable_events(events, notify_chat_id=sig.get("chat_id"), wr_threshold=rt["wr_threshold"])
     except Exception:
-        pass
+        logger.debug("ignored exception", exc_info=True)
 
 
 def fetch_5m(ticker, yahoo):
@@ -959,11 +980,11 @@ def notify_settlement(sig, result, exit_price, pips):
     try:
         bot.edit_message_text(chat_id=sig["chat_id"], message_id=sig["message_id"], text=(sig.get("message_text") or "") + "\n\n" + report, parse_mode="HTML", reply_markup=markup)
     except Exception:
-        pass
+        logger.debug("ignored exception", exc_info=True)
     try:
         bot.send_message(chat_id=sig["chat_id"], text=f"#{sig['id']} " + report, parse_mode="HTML", reply_to_message_id=sig["message_id"], allow_sending_without_reply=True)
     except Exception:
-        pass
+        logger.debug("ignored exception", exc_info=True)
 
 
 def process_signal_expiration(sig_id):
@@ -998,7 +1019,7 @@ def process_signal_expiration(sig_id):
         move = exit_price - entry if sig["signal_type"] == "CALL" else entry - exit_price
         result = "NEUTRAL" if exit_price == entry else ("WIN" if move > 0 else "LOSS")
         pips = round(move * (1000.0 if "JPY" in normalize_pair_name(sig["ticker"]) else 100000.0), 1)
-        database.update_signal_result(sig_id, result, exit_price, pips)
+        database.update_signal_result(sig_id, result, exit_price, pips, exit_source=getattr(_EXIT_SRC, "value", None))
         notify_settlement(sig, result, exit_price, pips)
         if result in ("WIN", "LOSS"):
             _apply_live_auto_disable(sig)
@@ -1027,7 +1048,7 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
         if isinstance(mute_res, tuple) and mute_res[0]:
             return False, f"Пауза на {mute_res[1]} хв"
     except Exception:
-        pass
+        logger.debug("ignored exception", exc_info=True)
 
     tf_label, tf_minutes = cand.get("tf") or "5m", int(cand.get("tf_minutes") or 5)
     with reversion_guard.reserve(pair_name, cand["strategy"], ticker_finnhub, database.has_open_reversion_signal) as (ok, reason):
@@ -1086,7 +1107,7 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
 
             meta_filter.enabled = rt["meta_ml"]
             if rt["meta_ml"]:
-                ml_ok, ml_prob, ml_reason = meta_filter.evaluate(cand, now.hour, 0.50)
+                ml_ok, ml_prob, ml_reason = meta_filter.evaluate(cand, now.hour, 1.0 / (1.0 + max(0.01, float(rt["payout"]))))
                 if not ml_ok:
                     return False, ml_reason
                 if ml_prob is not None:
@@ -1114,13 +1135,14 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
                     subtitle=f"{cand.get('strategy', '')} ({expiration}хв)", reply_to_message_id=message.message_id,
                 )
             except Exception:
-                pass
+                logger.debug("ignored exception", exc_info=True)
             sig_id = database.save_signal(
                 chat_id=chat_id, message_id=message.message_id, ticker=ticker_finnhub, signal_type=cand["signal"],
                 entry_price=entry, primary_tf=tf_label, score=cand.get("confirmations", 0), expiration_mins=expiration,
                 message_text=text, timestamp_str=now.strftime("%Y-%m-%d %H:%M:%S"), expires_at=now + timedelta(minutes=expiration),
                 rsi=cand.get("rsi"), adx=cand.get("adx"), volatility_ratio=cand.get("vol_ratio"), divergence=cand.get("regime"),
                 hour=now.hour, strategy=cand["strategy"],
+                confidence=compute_signal_confidence(cand, payout=rt["payout"])[0],
             )
             if not sig_id:
                 bot.send_message(chat_id=chat_id, text="⚠️ Сигнал не збережено в БД.")
@@ -1144,7 +1166,7 @@ def _filter_unmuted(candidates):
             if isinstance(m, tuple) and m[0]:
                 continue
         except Exception:
-            pass
+            logger.debug("ignored exception", exc_info=True)
         out.append(c)
     return out
 
@@ -1196,7 +1218,7 @@ def analyze_single_pair(chat_id, pair_name, ticker_finnhub, auto_mode=False, sta
                             parse_mode="HTML",
                         )
             except Exception:
-                pass
+                logger.debug("ignored exception", exc_info=True)
         return False
     except Exception:
         logger.exception("Помилка аналізу пари %s", pair_name)
@@ -1426,7 +1448,7 @@ def full_backtest_keyboard(rt=None):
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("⏱ Затримка входу, секунд:", callback_data="noop")],
         [InlineKeyboardButton(f"• {d} •" if d == cur else d, callback_data=f"fbt_delay|{d}") for d in BT_DELAYS],
-        [InlineKeyboardButton(f"📅 Глибина: {rt['bt_days']}д (змінити)", callback_data="settings|lab")],
+        [InlineKeyboardButton(f"📅 {rt['bt_days']}д · {BT_TIER_SHORT.get(rt.get('bt_tier', 'v24'), 'WR≥50%')} · WF {'ON' if rt.get('bt_wf_mode', True) else 'OFF'} (змінити)", callback_data="settings|lab")],
         [InlineKeyboardButton("▶️ Запустити бектест (154 стратегії · окремо)", callback_data="fbt_run")],
         [InlineKeyboardButton(("✅ " if rt["approved_only"] else "❌ ") + f"Лише перевірені ({len(_approved_info()['items'])})", callback_data="tgl|approved_only")],
         [InlineKeyboardButton(f"🎯 Застосувати ТОП-сегменти ({len(_approved_info()['items'])})", callback_data="apply_approved")],
@@ -1469,6 +1491,9 @@ def system_settings_keyboard(rt=None):
 def lab_settings_keyboard(rt=None):
     rt = rt or _get_runtime_settings()
     src, days = rt["bt_source"], rt["bt_days"]
+    tier = rt.get("bt_tier", "v24")
+    wf_on = bool(rt.get("bt_wf_mode", True))
+    mtf_on = bool(rt.get("bt_mtf_cp", True))
     return InlineKeyboardMarkup([
         [
             InlineKeyboardButton(("• Dukascopy •" if src == "dukascopy" else "Dukascopy"), callback_data="set_bt_src|dukascopy"),
@@ -1478,8 +1503,21 @@ def lab_settings_keyboard(rt=None):
             InlineKeyboardButton(("• 30д •" if days == 30 else "30д"), callback_data="set_bt_days|30"),
             InlineKeyboardButton(("• 90д •" if days == 90 else "90д"), callback_data="set_bt_days|90"),
             InlineKeyboardButton(("• 180д •" if days == 180 else "180д"), callback_data="set_bt_days|180"),
+            InlineKeyboardButton(("• 365д •" if days == 365 else "365д"), callback_data="set_bt_days|365"),
         ],
-        [InlineKeyboardButton("▶️ Запустити бектест (154 стратегії · окремо)", callback_data="fbt_run")],
+        [
+            InlineKeyboardButton((f"• {BT_TIER_SHORT[t]} •" if tier == t else BT_TIER_SHORT[t]), callback_data=f"set_bt_tier|{t}")
+            for t in ("v24", "med", "lb50")
+        ],
+        [
+            InlineKeyboardButton((f"• {BT_TIER_SHORT[t]} •" if tier == t else BT_TIER_SHORT[t]), callback_data=f"set_bt_tier|{t}")
+            for t in ("oos57", "top5")
+        ],
+        [
+            InlineKeyboardButton(("✅ WF + Експ≤4г" if wf_on else "❌ WF + Експ≤4г"), callback_data="tgl_bt_wf"),
+            InlineKeyboardButton(("✅ Мульти-ТФ CP" if mtf_on else "❌ Мульти-ТФ CP"), callback_data="tgl_bt_mtf"),
+        ],
+        [InlineKeyboardButton("▶️ Запустити бектест V25 (154 + MTF)", callback_data="fbt_run")],
         [InlineKeyboardButton("⬅️ Назад до налаштувань", callback_data="settings|main")],
     ])
 
@@ -1791,10 +1829,12 @@ def _build_pair_radar(pair_name):
     feed_tag = "Finnhub WS" if fh_lp else ("Biquote" if bq_lp else "Yahoo")
     sr_plan = sr_levels.analyze_pair_sr(pair_name, frames.get("5m"), frames.get("15m"), frames.get("60m"), live_price=lp)
     sig_prev = preview_pair_signals(pair_name, frames, now, dict(strategies_status), pair_enabled=database.get_pair_strategy_status)
+    app_info = _approved_info()
+    app_for_pair = [k for p, k in app_info.get("items", []) if p == pair_name]
     return pair_radar_text(
         diag, news_st, upcoming, live_rows, bt_rows, live_price=lp, payout=rt["payout"],
         wr_threshold=rt["wr_threshold"], sr_plan=sr_plan, signal_preview=sig_prev, feed_tag=feed_tag,
-        tz_name=rt["timezone"],
+        tz_name=rt["timezone"], approved_strats=app_for_pair, best_exp_min=app_info.get("best_exp_min", {}),
     )
 
 
@@ -1802,6 +1842,10 @@ def _build_radar_screener():
     _warm_scan_caches()
     rt = _get_runtime_settings()
     now = get_utc_now()
+    app_info = _approved_info()
+    approved_by_pair: dict[str, list[str]] = {}
+    for _ap, _ak in app_info.get("items", []):
+        approved_by_pair.setdefault(_ap, []).append(_ak)
     results = []
     def _eval_one(pair_name, ticker):
         try:
@@ -1841,6 +1885,9 @@ def _build_radar_screener():
                 "chop": diag.get("chop") or 50.0,
                 "adx": diag.get("adx") or 20.0,
                 "votes": votes,
+                "approved_cnt": len(approved_by_pair.get(pair_name, [])),
+                "approved_top": approved_by_pair.get(pair_name, [])[:3],
+                "approved_hits": [s for s in ((sig_prev.get("call_strats") or []) + (sig_prev.get("put_strats") or [])) if s in set(approved_by_pair.get(pair_name, []))],
                 "desc": sr_plan.get("setup_desc", ""),
                 "score": score,
                 "df_5m": frames.get("5m"),
@@ -2008,7 +2055,7 @@ def handle_message(update, context):
         try:
             database.set_user_autoscan(chat_id, enabled)
         except Exception:
-            pass
+            logger.debug("ignored exception", exc_info=True)
         message.reply_text("🤖 Автоскан " + ("ON" if enabled else "OFF"), reply_markup=main_keyboard(chat_id))
     elif text == "🔥 Скринер пар":
         sent = message.reply_text("🔥 Сканую всі 21 пару для Скринера (S/R + режим + передсигнал)…", parse_mode="HTML")
@@ -2034,7 +2081,7 @@ def handle_message(update, context):
                 try:
                     bot.edit_message_text(chat_id=chat_id, message_id=sent.message_id, text=f"❌ Помилка Скринера: {html.escape(str(e)[:120])}", parse_mode="HTML")
                 except Exception:
-                    pass
+                    logger.debug("ignored exception", exc_info=True)
         threading.Thread(target=_run_scr_msg, daemon=True).start()
     elif text == "🔍 Радар пари":
         message.reply_text("🔍 <b>Радар пари (локальні та глобальні S/R)</b>\nОберіть валютну пару:", parse_mode="HTML", reply_markup=check_pairs_keyboard())
@@ -2075,7 +2122,7 @@ def handle_message(update, context):
                 try:
                     bot.edit_message_text(chat_id=chat_id, message_id=sent.message_id, text=f"❌ Помилка ШІ: {html.escape(str(e)[:120])}")
                 except Exception:
-                    pass
+                    logger.debug("ignored exception", exc_info=True)
         threading.Thread(target=_run_ai_chat, daemon=True).start()
 
 
@@ -2128,7 +2175,7 @@ def handle_document(update, context):
             try:
                 bot.edit_message_text(chat_id=chat_id, message_id=sent.message_id, text=f"❌ Помилка обробки .xlsx: {html.escape(str(e)[:180])}", parse_mode="HTML")
             except Exception:
-                pass
+                logger.debug("ignored exception", exc_info=True)
     threading.Thread(target=_process_xlsx, daemon=True).start()
 
 
@@ -2162,7 +2209,7 @@ def handle_photo(update, context):
             try:
                 bot.edit_message_text(chat_id=chat_id, message_id=sent.message_id, text=f"❌ Не вдалося проаналізувати фото: {html.escape(str(e)[:120])}")
             except Exception:
-                pass
+                logger.debug("ignored exception", exc_info=True)
     threading.Thread(target=_run_photo_ai, daemon=True).start()
 
 
@@ -2187,6 +2234,24 @@ def send_chunked_html(chat_id, text):
         block += line + "\n"
     if block:
         bot.send_message(chat_id=chat_id, text=block, parse_mode="HTML")
+
+
+def handle_calib_command(update, context):
+    """Калібрування індексу впевненості + джерела цін виходу (лише адмін)."""
+    if not require_admin(update):
+        return
+    from calibration import build_calibration, format_calibration
+    rt = _get_runtime_settings()
+    cal = build_calibration(database.get_resolved_for_calibration(), payout=rt["payout"])
+    text = format_calibration(cal)
+    src = database.get_exit_source_stats()
+    if src:
+        text += "\n\n📡 <b>Джерело ціни виходу</b> (WR по джерелах):\n" + "\n".join(
+            f"• {html.escape(str(r['src']))}: {r['n']} угод, WR {(r['wins'] / max(1, r['wins'] + r['losses'])) * 100:.1f}%" for r in src
+        )
+        if len(src) > 1:
+            text += "\n⚠️ Розрахунок змішаними джерелами може зміщувати результат відносно ціни входу."
+    update.effective_message.reply_text(text, parse_mode="HTML")
 
 
 def handle_export_command(update, context):
@@ -2222,7 +2287,12 @@ def _full_backtest_job(rt: dict, include_cp: bool = False, raw_mode: bool = Fals
         "min_confidence", "anti_tilt", "loss_cooldown_limit", "loss_cooldown_mins", "autoscan_schedule",
     )}
     cfg.update({"status": status, "delay_sec": rt["bt_delay"], "max_ccy_exposure": MAX_ACTIVE_PER_CURRENCY})
-    return {"cfg": cfg, "days": rt["bt_days"], "disabled": disabled, "raw_mode": raw_mode}
+    return {
+        "cfg": cfg, "days": rt["bt_days"], "disabled": disabled, "raw_mode": raw_mode,
+        "wf_mode": bool(rt.get("bt_wf_mode", True)),
+        "mtf_cp": bool(rt.get("bt_mtf_cp", True)),
+        "bt_tier": str(rt.get("bt_tier", "v24")),
+    }
 
 
 def _full_backtest_worker(chat_id, status_msg_id, rt, include_cp=False, raw_mode=False):
@@ -2232,7 +2302,7 @@ def _full_backtest_worker(chat_id, status_msg_id, rt, include_cp=False, raw_mode
         try:
             bot.edit_message_text(chat_id=chat_id, message_id=status_msg_id, text=f"🧪 Повний бектест: {text}")
         except Exception:
-            pass
+            logger.debug("ignored exception", exc_info=True)
 
     try:
         folder = Path(__file__).resolve().parent
@@ -2278,7 +2348,13 @@ def _full_backtest_worker(chat_id, status_msg_id, rt, include_cp=False, raw_mode
                 database.upsert_backtest_results(bt_db_rows, replace_all=True)
         except Exception as _bt_e:
             logger.warning(f"Не вдалося зберегти bt_db_rows: {_bt_e}")
-        database.set_bot_setting("approved_segments", json.dumps({"items": approved_list, "created": result["created"], "best_expiry": result.get("best_expiry", {})}, ensure_ascii=False))
+        database.set_bot_setting("approved_segments", json.dumps({
+            "items": approved_list,
+            "created": result["created"],
+            "best_expiry": result.get("best_expiry", {}),
+            "best_exp_min": result.get("best_exp_min", {}),
+            "bt_tier": rt.get("bt_tier", "v24"),
+        }, ensure_ascii=False))
         auto_note = ""
         approved_set = {(str(p), str(k)) for p, k in (approved_list or [])}
         on_cnt, off_cnt = 0, 0
@@ -2295,8 +2371,9 @@ def _full_backtest_worker(chat_id, status_msg_id, rt, include_cp=False, raw_mode
         for skey in STRATEGIES_META:
             strategies_status[skey] = skey in active_strats
         database.set_bot_setting("approved_only", "1")
+        _tier_lbl = BT_TIER_SHORT.get(rt.get("bt_tier", "v24"), "WR≥50%")
         auto_note = (
-            f"\n🎯 <b>Застосовано по парах×стратегіях (WR≥50%, стрік≤6, ≥15 угод):</b>\n"
+            f"\n🎯 <b>Застосовано по парах×стратегіях ({_tier_lbl}):</b>\n"
             f"• Увімкнено зв'язок: <b>{on_cnt}</b> (у <b>{len(active_strats)}</b> стратегіях)\n"
             f"• Вимкнено зв'язок: <b>{off_cnt}</b> (глобальні галочки синхронізовано)"
         )
@@ -2304,15 +2381,20 @@ def _full_backtest_worker(chat_id, status_msg_id, rt, include_cp=False, raw_mode
         send_chunked_html(chat_id, result["report"] + auto_note)
         bot.send_document(
             chat_id=chat_id, document=io.BytesIO(result["csv"].encode("utf-8-sig")),
-            filename="full_backtest_segments.csv", caption="📊 Пара × стратегія: відбір (A) та перевірка (B)",
+            filename="full_backtest_segments.csv", caption="📊 V25: Пара × стратегія (Train / OOS / Експ ≤4г / MTF)",
         )
+        if result.get("mtf_csv"):
+            bot.send_document(
+                chat_id=chat_id, document=io.BytesIO(result["mtf_csv"].encode("utf-8-sig")),
+                filename="full_backtest_mtf_cp.csv", caption="📐 V25: Мульти-ТФ графічні фігури CP_* (5m/15m/30m/60m)",
+            )
         bot.send_message(chat_id=chat_id, text=_full_backtest_text(), parse_mode="HTML", reply_markup=full_backtest_keyboard())
     except Exception:
         logger.exception("Помилка повного бектесту")
         try:
             bot.send_message(chat_id=chat_id, text="❌ Не вдалося виконати повний бектест.")
         except Exception:
-            pass
+            logger.debug("ignored exception", exc_info=True)
     finally:
         with _LAB_LOCK:
             _LAB_RUNNING = False
@@ -2364,7 +2446,7 @@ def _build_review_context(sig: dict) -> dict:
                         mae = (lo_p - ep) * mult if str(sig.get("signal_type", "")).upper() == "CALL" else (ep - hi_p) * mult
                         enriched["price_path_summary"] = f"MFE={mfe:+.1f} пт, MAE={mae:+.1f} пт"
     except Exception:
-        pass
+        logger.debug("ignored exception", exc_info=True)
     return enriched
 
 
@@ -2522,7 +2604,7 @@ def handle_callback(update, context):
         try:
             database.set_user_autoscan(chat_id, enabled)
         except Exception:
-            pass
+            logger.debug("ignored exception", exc_info=True)
         _safe_edit(query, f"🤖 Автоскан тепер <b>{'ON' if enabled else 'OFF'}</b>.", parse_mode="HTML", reply_markup=inline_main_keyboard(chat_id))
     elif action == "stats" and len(parts) == 2 and parts[1] in PERIODS:
         _safe_edit(query, show_stats(chat_id, parts[1]), parse_mode="HTML", reply_markup=stats_keyboard())
@@ -2576,7 +2658,7 @@ def handle_callback(update, context):
                 try:
                     bot.edit_message_text(chat_id=chat_id, message_id=msg_id, text=f"❌ Помилка Скринера: {html.escape(str(e)[:120])}", parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Повторити", callback_data="check_screener"), InlineKeyboardButton("🏠 Меню", callback_data="main_menu")]]))
                 except Exception:
-                    pass
+                    logger.debug("ignored exception", exc_info=True)
         threading.Thread(target=_run_scr, daemon=True).start()
     elif action == "check_go" and len(parts) == 2 and parts[1] in PAIRS_MAP:
         pair, msg_id = parts[1], query.message.message_id
@@ -2596,7 +2678,7 @@ def handle_callback(update, context):
                     _r_sub = "Радар пари" + (f" · експ. ~{int(_r_exp)} хв" if _r_exp else "")
                     _send_signal_chart_async(chat_id, pair, frames.get("5m"), direction=(sr_p or {}).get("recommended_direction"), entry_price=lp, sr_plan=sr_p, tf_label="5M", subtitle=_r_sub, reply_to_message_id=msg_id)
             except Exception:
-                pass
+                logger.debug("ignored exception", exc_info=True)
         threading.Thread(target=_run_radar_with_chart, daemon=True).start()
     elif action == "scan":
         sub = parts[1] if len(parts) > 1 else "menu"
@@ -2615,7 +2697,7 @@ def handle_callback(update, context):
         "toggle", "ftog", "cat", "cat_all", "pairs", "pair", "pair_all", "pcat", "pcat_all", "pair_toggle",
         "stats_clear_ask", "stats_clear_confirm", "db_reset_ask", "db_reset_confirm",
         "autodis_list", "autodis_en", "mute1h", "settings", "set_wr", "set_prune", "set_mintr",
-        "set_bt_src", "set_bt_days", "set_conf", "set_cmod", "set_emod", "set_news", "set_tz", "set_minconf", "tog_sr_near",
+        "set_bt_src", "set_bt_days", "set_bt_tier", "tgl_bt_wf", "tgl_bt_mtf", "set_conf", "set_cmod", "set_emod", "set_news", "set_tz", "set_minconf", "tog_sr_near",
         "tgl", "set_queue", "fbt_menu", "fbt_delay", "fbt_run", "fbt_raw", "fbt_v20", "v20", "del_menu", "del_pruned_ask", "del_pruned_confirm",
         "del_one", "del_one_ok", "del_restore_ask", "del_restore_confirm", "review",
         "set_preset", "set_as_sched", "set_as_off", "set_cd", "radar_ai", "tog_ai_mode",
@@ -2627,7 +2709,7 @@ def handle_callback(update, context):
             try:
                 query.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔕 На паузі (1г)", callback_data=f"st_stat|{parts[1]}")], [InlineKeyboardButton("🏠 Меню", callback_data="main_menu")]]))
             except Exception:
-                pass
+                logger.debug("ignored exception", exc_info=True)
         elif action == "del_menu":
             page = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
             rt = _get_runtime_settings()
@@ -2818,6 +2900,17 @@ def handle_callback(update, context):
             val = max(7, min(730, int(parts[1])))
             database.set_bot_setting("bt_days", str(val))
             _safe_edit(query, f"🔬 Глибина історії: <b>{val} дн.</b>", parse_mode="HTML", reply_markup=lab_settings_keyboard())
+        elif action == "set_bt_tier" and len(parts) == 2 and parts[1] in BT_TIERS:
+            database.set_bot_setting("bt_tier", parts[1])
+            _safe_edit(query, f"🎯 Режим відбору V25: <b>{BT_TIER_SHORT[parts[1]]}</b>", parse_mode="HTML", reply_markup=lab_settings_keyboard())
+        elif action == "tgl_bt_wf":
+            cur_wf = bool(_get_runtime_settings().get("bt_wf_mode", True))
+            database.set_bot_setting("bt_wf_mode", "0" if cur_wf else "1")
+            _safe_edit(query, f"📐 Walk-Forward + Експ≤4г: <b>{'OFF' if cur_wf else 'ON'}</b>", parse_mode="HTML", reply_markup=lab_settings_keyboard())
+        elif action == "tgl_bt_mtf":
+            cur_mtf = bool(_get_runtime_settings().get("bt_mtf_cp", True))
+            database.set_bot_setting("bt_mtf_cp", "0" if cur_mtf else "1")
+            _safe_edit(query, f"📐 Мульти-ТФ CP_* (5m/15m/30m/60m): <b>{'OFF' if cur_mtf else 'ON'}</b>", parse_mode="HTML", reply_markup=lab_settings_keyboard())
         elif action == "set_cmod" and len(parts) == 2 and parts[1] in CONFLUENCE_MODES:
             database.set_bot_setting("conflict_mode", parts[1])
             _safe_edit(query, f"🧩 Режим конфлюєнтності: <b>{parts[1]}</b>", parse_mode="HTML", reply_markup=confluence_keyboard())
@@ -2949,7 +3042,7 @@ def send_daily_report(now=None):
                 lines.append(wr_line(st, [row for row in rows if row.get("strategy") == st], payout=rt["payout"], wr_threshold=rt["wr_threshold"]))
             bot.send_message(chat_id=chat_id, text="\n".join(lines), parse_mode="HTML")
         except Exception:
-            pass
+            logger.debug("ignored exception", exc_info=True)
 
 
 def start_daily_report_loop():
@@ -2982,7 +3075,7 @@ def start_journal_reminder_loop():
                             )
                             database.save_journal_settings(uid, last_reminder_date=today_s)
                         except Exception:
-                            pass
+                            logger.debug("ignored exception", exc_info=True)
                 # Sunday 20:00 weekly strategy ranking
                 if now_loc.weekday() == 6 and now_loc.hour >= 20:
                     last_wk = database.get_all_bot_settings().get("last_weekly_report_date")
@@ -3016,10 +3109,10 @@ def start_journal_reminder_loop():
                                             w_lines.append(f"• {html.escape(st)}: <b>{wr:.1f}%</b> ({w}/{n})")
                                     bot.send_message(chat_id=cid, text="\n".join(w_lines), parse_mode="HTML")
                             except Exception:
-                                pass
+                                logger.debug("ignored exception", exc_info=True)
                         database.set_bot_setting("last_weekly_report_date", today_s)
             except Exception:
-                pass
+                logger.debug("ignored exception", exc_info=True)
             time.sleep(300)
     threading.Thread(target=_loop, daemon=True).start()
 
@@ -3053,6 +3146,7 @@ def main():
     updater.dispatcher.add_handler(CommandHandler("health", handle_health_command))
     updater.dispatcher.add_handler(CommandHandler("backtest", handle_backtest_command))
     updater.dispatcher.add_handler(CommandHandler("export", handle_export_command))
+    updater.dispatcher.add_handler(CommandHandler("calib", handle_calib_command))
     updater.dispatcher.add_handler(CommandHandler("v20", handle_v20_command))
     updater.dispatcher.add_handler(MessageHandler(Filters.text & ~Filters.command, handle_message))
     updater.dispatcher.add_handler(MessageHandler(Filters.photo, handle_photo))
@@ -3116,7 +3210,7 @@ def _send_day_passport(chat_id):
                     if isinstance(ev, dict):
                         news_txt.append(f"{ev.get('currency', '')} {ev.get('title', '')}".strip())
             except Exception:
-                pass
+                logger.debug("ignored exception", exc_info=True)
             macro = cp.get_macro_barometer()
             ai_res = ai_advisor_instance.build_morning_day_map(pair_states, news_txt, macro.get("label", ""))
             today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -3138,7 +3232,7 @@ def _send_day_passport(chat_id):
                     d_tot = int(ap["days"])
                     ramp_prog = (d_done, d_tot, d_done / max(1, d_tot) * 100.0)
             except Exception:
-                pass
+                logger.debug("ignored exception", exc_info=True)
             active_cnt = sum(1 for k in STRATEGIES_META if strategies_status.get(k, False))
             buf = chart_generator.render_day_passport_png(
                 date_label=today, pair_states=pair_states, muted_pairs=set(muted),
@@ -3368,7 +3462,7 @@ def start_v20_alerts_loop():
                             try:
                                 bot.send_message(chat_id=cid, text=msg, parse_mode="HTML")
                             except Exception:
-                                pass
+                                logger.debug("ignored exception", exc_info=True)
             except Exception as e:
                 logger.debug(f"V20 alerts loop error: {e}")
             time.sleep(120)

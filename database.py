@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import logging
+import os
 import threading
 import time
 import psycopg2
@@ -40,9 +41,89 @@ def clear_in_memory_caches():
         _BOT_SETTINGS_TS = 0.0
 
 
+_POOL = None
+_POOL_LOCK = threading.Lock()
+DB_POOL_MAX = int(os.environ.get("DB_POOL_MAX", "8"))
+
+
+class _PooledConn:
+    """Обгортка: .close() повертає з'єднання в пул (решта викликів — як у psycopg2)."""
+
+    def __init__(self, pool, conn):
+        object.__setattr__(self, "_pool", pool)
+        object.__setattr__(self, "_conn", conn)
+        object.__setattr__(self, "_released", False)
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "_conn"), name)
+
+    def __setattr__(self, name, value):
+        setattr(object.__getattribute__(self, "_conn"), name, value)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        conn = object.__getattribute__(self, "_conn")
+        try:
+            conn.commit() if exc_type is None else conn.rollback()
+        except Exception:
+            pass
+        return False
+
+    def close(self):
+        if object.__getattribute__(self, "_released"):
+            return
+        object.__setattr__(self, "_released", True)
+        pool, conn = object.__getattribute__(self, "_pool"), object.__getattribute__(self, "_conn")
+        try:
+            if conn.closed:
+                pool.putconn(conn, close=True)
+                return
+            try:
+                conn.rollback()  # скидаємо незавершену транзакцію перед поверненням у пул
+            except Exception:
+                pool.putconn(conn, close=True)
+                return
+            pool.putconn(conn)
+        except Exception:
+            pass
+
+
+def _get_pool():
+    global _POOL
+    if _POOL is None:
+        with _POOL_LOCK:
+            if _POOL is None:
+                from psycopg2.pool import ThreadedConnectionPool
+                _POOL = ThreadedConnectionPool(1, max(2, DB_POOL_MAX), _sanitize_database_url(DATABASE_URL))
+    return _POOL
+
+
 def get_connection():
+    """Пул з'єднань (серверні Postgres на кшталт Neon рвуть неактивні сесії — тому перевіряємо живість)."""
     if not DATABASE_URL:
         raise ValueError("DATABASE_URL не вказано у змінних оточення!")
+    if os.environ.get("DB_POOL_DISABLED", "").lower() in ("1", "true", "yes"):
+        return psycopg2.connect(_sanitize_database_url(DATABASE_URL))
+    pool = _get_pool()
+    for _ in range(3):
+        try:
+            conn = pool.getconn()
+        except Exception:  # пул вичерпано — тимчасове пряме з'єднання, щоб не блокувати потоки
+            break
+        try:
+            if conn.closed:
+                raise psycopg2.OperationalError("closed")
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1;")
+            conn.rollback()
+            return _PooledConn(pool, conn)
+        except Exception:
+            try:
+                pool.putconn(conn, close=True)
+            except Exception:
+                pass
     return psycopg2.connect(_sanitize_database_url(DATABASE_URL))
 
 
@@ -53,6 +134,8 @@ def init_db():
         with conn.cursor() as cursor:
             cursor.execute("CREATE TABLE IF NOT EXISTS users (user_id BIGINT PRIMARY KEY, username VARCHAR(255), auto_scan BOOLEAN DEFAULT FALSE, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);")
             cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS auto_scan BOOLEAN DEFAULT FALSE;")
+            cursor.execute("ALTER TABLE signals ADD COLUMN IF NOT EXISTS confidence INT;")
+            cursor.execute("ALTER TABLE signals ADD COLUMN IF NOT EXISTS exit_source VARCHAR(20);")
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS signals (
                     id SERIAL PRIMARY KEY, chat_id BIGINT, message_id BIGINT, ticker VARCHAR(50),
@@ -278,15 +361,15 @@ def save_signal(
                 INSERT INTO signals (
                     chat_id, message_id, ticker, signal_type, entry_price, primary_tf,
                     score, expiration_mins, timestamp_str, message_text, rsi, adx, bb_width,
-                    session_code, hour, divergence, dist_pivot, volatility_ratio, wick_ratio, ema_dist, strategy, status, expires_at
+                    session_code, hour, divergence, dist_pivot, volatility_ratio, wick_ratio, ema_dist, strategy, status, expires_at, confidence
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id;
                 """,
                 (
                     chat_id, message_id, ticker, signal_type, entry_price, primary_tf,
                     score, expiration_mins, timestamp_str, message_text, rsi, adx, bb_width,
-                    session_code, hour, divergence, dist_pivot, volatility_ratio, wick_ratio, ema_dist, strategy, status, expires_at
+                    session_code, hour, divergence, dist_pivot, volatility_ratio, wick_ratio, ema_dist, strategy, status, expires_at, kwargs.get("confidence")
                 ),
             )
             signal_id = cursor.fetchone()[0]
@@ -369,15 +452,52 @@ def get_pending_signals():
             conn.close()
 
 
-def update_signal_result(signal_id, result, exit_price, pips=0.0, status="CLOSED"):
+def update_signal_result(signal_id, result, exit_price, pips=0.0, status="CLOSED", exit_source=None):
     conn = None
     try:
         conn = get_connection()
         with conn.cursor() as cursor:
-            cursor.execute("UPDATE signals SET status = %s, result = %s, exit_price = %s, pips = %s WHERE id = %s;", (status, result, exit_price, float(pips or 0.0), signal_id))
+            cursor.execute("UPDATE signals SET status = %s, result = %s, exit_price = %s, pips = %s, exit_source = %s WHERE id = %s;", (status, result, exit_price, float(pips or 0.0), exit_source, signal_id))
         conn.commit()
     except Exception as e:
         logger.error(f"⚠️ Помилка оновлення результату: {e}")
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def get_resolved_for_calibration(limit: int = 5000) -> list[dict]:
+    """Закриті WIN/LOSS із записаним індексом впевненості (для калібрування)."""
+    conn = None
+    try:
+        conn = get_connection()
+        with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute(
+                "SELECT confidence, result, exit_source FROM signals WHERE status = 'CLOSED' AND result IN ('WIN','LOSS') AND confidence IS NOT NULL ORDER BY id DESC LIMIT %s;",
+                (int(limit),),
+            )
+            return cursor.fetchall()
+    except Exception as e:
+        logger.warning(f"get_resolved_for_calibration: {e}")
+        return []
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def get_exit_source_stats() -> list[dict]:
+    """Скільки закритих угод розраховано за яким джерелом ціни виходу (різнорідні джерела = систематичне зміщення)."""
+    conn = None
+    try:
+        conn = get_connection()
+        with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute(
+                "SELECT COALESCE(exit_source,'unknown') AS src, COUNT(*) AS n, COUNT(*) FILTER (WHERE result='WIN') AS wins, COUNT(*) FILTER (WHERE result='LOSS') AS losses FROM signals WHERE status='CLOSED' AND result IN ('WIN','LOSS') GROUP BY 1 ORDER BY n DESC;"
+            )
+            return cursor.fetchall()
+    except Exception as e:
+        logger.warning(f"get_exit_source_stats: {e}")
+        return []
     finally:
         if conn is not None:
             conn.close()
@@ -833,7 +953,7 @@ def get_recent_closed_signals(limit: int = 12) -> list[dict]:
         conn = get_connection()
         with conn.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute(
-                "SELECT id, ticker, primary_tf, strategy, result, created_at FROM signals "
+                "SELECT id, ticker, signal_type, entry_price, exit_price, exit_source, expiration_mins, primary_tf, strategy, result, created_at FROM signals "
                 "WHERE result IN ('WIN', 'LOSS', 'NEUTRAL') AND status != 'VOID' ORDER BY id DESC LIMIT %s;",
                 (int(limit),),
             )

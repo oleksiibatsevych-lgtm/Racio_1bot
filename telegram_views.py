@@ -422,7 +422,7 @@ def _dir_label_ua(sig: str) -> str:
     return "🟢 ВГОРУ (CALL ↑)" if str(sig).upper() == "CALL" else "🔴 ВНИЗ (PUT ↓)"
 
 
-def pair_radar_text(diag: dict, news_status: tuple[bool, str], upcoming_news: list, live_rows: list, bt_rows: list, live_price: float | None = None, payout: float = PAYOUT, wr_threshold: float = AUTO_DISABLE_WR_THRESHOLD, sr_plan: dict | None = None, signal_preview: dict | None = None, feed_tag: str | None = None, tz_name: str = "Europe/Kyiv") -> str:
+def pair_radar_text(diag: dict, news_status: tuple[bool, str], upcoming_news: list, live_rows: list, bt_rows: list, live_price: float | None = None, payout: float = PAYOUT, wr_threshold: float = AUTO_DISABLE_WR_THRESHOLD, sr_plan: dict | None = None, signal_preview: dict | None = None, feed_tag: str | None = None, tz_name: str = "Europe/Kyiv", approved_strats: list | None = None, best_exp_min: dict | None = None) -> str:
     pair = diag["pair"]
     price = live_price or diag.get("price")
     p_str = format_price(price, pair) if price else "—"
@@ -500,6 +500,13 @@ def pair_radar_text(diag: dict, news_status: tuple[bool, str], upcoming_news: li
                 pt = sr_plan["put_target"]
                 lines.append(f"  🔴 ВНИЗ (PUT ↓) від <b>{format_price(pt['price'], pair)}</b> · Експ. <b>{pt['exp']} ХВ</b>")
 
+    app_set = set(approved_strats or [])
+    bexp_map = best_exp_min or {}
+    def _fmt_radar_s(s):
+        mark = "⭐ " if s in app_set else ""
+        ex = bexp_map.get(f"{pair}|{s}")
+        ex_s = f" ({int(ex)}хв)" if ex else ""
+        return f"{mark}{html.escape(_human_strat_name(s))}{ex_s}"
     if signal_preview:
         cs = signal_preview.get("call_strats") or []
         ps = signal_preview.get("put_strats") or []
@@ -507,15 +514,19 @@ def pair_radar_text(diag: dict, news_status: tuple[bool, str], upcoming_news: li
         if cs or ps or nn:
             lines.append("\n📡 <b>Хто підтверджує зараз:</b>")
             if cs:
-                cs_names = ", ".join(html.escape(_human_strat_name(s)) for s in cs[:4])
+                cs_names = ", ".join(_fmt_radar_s(s) for s in cs[:4])
                 lines.append(f"  🟢 За ВГОРУ (CALL ↑) ({len(cs)}): {cs_names}")
             if ps:
-                ps_names = ", ".join(html.escape(_human_strat_name(s)) for s in ps[:4])
+                ps_names = ", ".join(_fmt_radar_s(s) for s in ps[:4])
                 lines.append(f"  🔴 За ВНИЗ (PUT ↓) ({len(ps)}): {ps_names}")
             if nn:
                 lines.append(f"  ⚡ Зона: {html.escape(' · '.join(nn))}")
         else:
             lines.append("\n📡 <b>Хто підтверджує зараз:</b> індикатори ще чекають точку входу.")
+    if app_set:
+        app_show = ", ".join(_fmt_radar_s(s) for s in list(approved_strats)[:8])
+        extra = f" +{len(app_set) - 8}" if len(app_set) > 8 else ""
+        lines.append(f"\n🎯 <b>Пройшли відбір по {html.escape(pair)} ({len(app_set)}):</b> {app_show}{extra}")
 
     if upcoming_news:
         tz_label, tz_obj = get_tz_info(tz_name)
@@ -569,9 +580,15 @@ def radar_screener_text(items: list[dict]) -> str:
             dist_s = ""
         mkt = "Коридор" if it.get("chop", 50) >= 48 else "Тренд"
         votes_s = f" · 📡 {it['votes']}" if it.get("votes") else ""
+        app_cnt = int(it.get("approved_cnt") or 0)
+        app_s = f" · 🎯 {app_cnt}" if app_cnt else ""
+        hits = it.get("approved_hits") or []
+        hits_line = f"\n   ⭐ Відібрані зараз: {html.escape(', '.join(_human_strat_name(s) for s in hits[:4]))}" if hits else ""
+        if not hits_line and it.get("approved_top"):
+            hits_line = f"\n   🎯 ТОП відбору: {html.escape(', '.join(_human_strat_name(s) for s in it['approved_top'][:3]))}"
         lines.append(
-            f"{idx}. {ico} <b>{html.escape(it['pair'])}</b>{dir_s}{exp_s}{dist_s} ({mkt}){votes_s}\n"
-            f"   <i>{html.escape(it['desc'])}</i>"
+            f"{idx}. {ico} <b>{html.escape(it['pair'])}</b>{dir_s}{exp_s}{dist_s} ({mkt}){votes_s}{app_s}\n"
+            f"   <i>{html.escape(it['desc'])}</i>{hits_line}"
         )
     return "\n".join(lines)
 

@@ -98,6 +98,9 @@ META_FILTER_ENABLED = os.environ.get("META_FILTER_ENABLED", "true").lower() in (
 META_FILTER_MIN_TRADES = int(os.environ.get("META_FILTER_MIN_TRADES", "120"))
 META_FILTER_MIN_PROB = float(os.environ.get("META_FILTER_MIN_PROB", "0.56"))
 
+# Модель витрат у бектесті: штраф входу в пунктах (спред + різниця котирувань брокера). 0 = ідеальні ціни.
+BT_SPREAD_PIPS = float(os.environ.get("BT_SPREAD_PIPS", "0.6"))
+
 WF_EMBARGO_MIN = int(os.environ.get("WF_EMBARGO_MIN", "60"))
 
 PAIRS_MAP = {
