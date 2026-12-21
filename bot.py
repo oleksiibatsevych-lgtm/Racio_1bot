@@ -179,6 +179,151 @@ def _is_pair_cooled_down(pair_name: str):
     return False, 0
 
 
+_HS_STATE_CACHE = None
+_HS_COMBOS_CACHE = None
+
+
+def _get_high_streak_combos() -> set:
+    global _HS_COMBOS_CACHE
+    with _CFG_LOCK:
+        if _HS_COMBOS_CACHE is not None:
+            return _HS_COMBOS_CACHE
+    combos = set()
+    try:
+        raw = database.get_all_bot_settings().get("approved_segments")
+        if raw:
+            data = json.loads(raw)
+            hs = data.get("high_streak_combos")
+            if isinstance(hs, list):
+                combos = {str(x) for x in hs}
+    except Exception:
+        logger.debug("ignored exception", exc_info=True)
+    if not combos:
+        try:
+            wl_path = Path(__file__).resolve().parent / "live_v26_whitelist.json"
+            if wl_path.exists():
+                wl = json.loads(wl_path.read_text(encoding="utf-8"))
+                combos = {str(x) for x in (wl.get("high_streak_combos") or [])}
+        except Exception:
+            logger.debug("ignored exception", exc_info=True)
+    with _CFG_LOCK:
+        _HS_COMBOS_CACHE = combos
+    return combos
+
+
+def _load_hs_state() -> dict:
+    global _HS_STATE_CACHE
+    if _HS_STATE_CACHE is not None:
+        return _HS_STATE_CACHE
+    state = {"streaks": {}, "until": {}, "reasons": {}}
+    try:
+        raw = database.get_bot_setting("high_streak_cooldown_state")
+        if raw:
+            loaded = json.loads(raw)
+            if isinstance(loaded, dict):
+                state["streaks"] = dict(loaded.get("streaks") or {})
+                state["until"] = dict(loaded.get("until") or {})
+                state["reasons"] = dict(loaded.get("reasons") or {})
+    except Exception:
+        logger.debug("ignored exception", exc_info=True)
+    _HS_STATE_CACHE = state
+    return state
+
+
+def _save_hs_state(state: dict):
+    global _HS_STATE_CACHE
+    _HS_STATE_CACHE = state
+    try:
+        database.set_bot_setting("high_streak_cooldown_state", json.dumps(state, ensure_ascii=False))
+    except Exception:
+        logger.debug("ignored exception", exc_info=True)
+
+
+def _next_local_midnight_ts() -> float:
+    try:
+        from zoneinfo import ZoneInfo
+        from config import DEFAULT_TIMEZONE
+        tz = ZoneInfo(DEFAULT_TIMEZONE)
+        now_local = datetime.now(tz)
+        tomorrow = (now_local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        return tomorrow.timestamp()
+    except Exception:
+        now_utc = get_utc_now()
+        tomorrow = (now_utc + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        return tomorrow.replace(tzinfo=timezone.utc).timestamp()
+
+
+def _is_high_streak_cooled_down(pair_name: str, strategy_key: str):
+    key = f"{normalize_pair_name(pair_name)}|{strategy_key}"
+    if key not in _get_high_streak_combos():
+        return False, 0, ""
+    now_ts = time.time()
+    with _CFG_LOCK:
+        st = _load_hs_state()
+        until = float(st["until"].get(key) or 0)
+        if not until:
+            return False, 0, ""
+        rem = until - now_ts
+        if rem > 0:
+            reason = str(st["reasons"].get(key) or "1h")
+            return True, max(1, int((rem + 59) // 60)), reason
+        # Pause expired; keep streak==2 so next consecutive LOSS escalates to 3 (end of day).
+        st["until"].pop(key, None)
+        st["reasons"].pop(key, None)
+        _save_hs_state(st)
+        return False, 0, ""
+
+
+def _record_high_streak_outcome(pair_name: str, strategy_key: str, result: str, chat_id=None):
+    if not strategy_key:
+        return
+    pair_norm = normalize_pair_name(pair_name)
+    key = f"{pair_norm}|{strategy_key}"
+    if key not in _get_high_streak_combos():
+        return
+    action = None
+    with _CFG_LOCK:
+        st = _load_hs_state()
+        if result == "WIN":
+            if st["streaks"].get(key) or st["until"].get(key):
+                st["streaks"][key] = 0
+                st["until"].pop(key, None)
+                st["reasons"].pop(key, None)
+                _save_hs_state(st)
+            return
+        if result == "LOSS":
+            streak = int(st["streaks"].get(key) or 0) + 1
+            if streak >= 3:
+                st["streaks"][key] = 0
+                st["until"][key] = _next_local_midnight_ts()
+                st["reasons"][key] = "eod"
+                action = ("eod", streak)
+            elif streak == 2:
+                st["streaks"][key] = 2
+                st["until"][key] = time.time() + 3600
+                st["reasons"][key] = "1h"
+                action = ("1h", streak)
+            else:
+                st["streaks"][key] = streak
+            _save_hs_state(st)
+    if action and chat_id and bot is not None:
+        kind, streak_n = action
+        try:
+            if kind == "eod":
+                txt = (
+                    f"🛑 <b>Автостоп {html.escape(pair_norm)} · {html.escape(strategy_key)}</b> "
+                    f"(стрік&gt;7): {streak_n} LOSS поспіль → вимкнено до кінця доби."
+                )
+            else:
+                txt = (
+                    f"⏸ <b>Автопауза {html.escape(pair_norm)} · {html.escape(strategy_key)}</b> "
+                    f"(стрік&gt;7): {streak_n} LOSS поспіль → вимкнено на 1 годину."
+                )
+            bot.send_message(chat_id=chat_id, text=txt, parse_mode="HTML")
+        except Exception:
+            logger.debug("ignored exception", exc_info=True)
+
+
 def _today_stats_line(chat_id) -> str:
     try:
         rows = database.get_chat_signals(chat_id, since=period_start("today", get_utc_now()))
@@ -1024,6 +1169,7 @@ def process_signal_expiration(sig_id):
         if result in ("WIN", "LOSS"):
             _apply_live_auto_disable(sig)
             _record_pair_outcome(sig.get("ticker") or "", result, chat_id=sig.get("chat_id"))
+            _record_high_streak_outcome(sig.get("ticker") or "", sig.get("strategy") or "", result, chat_id=sig.get("chat_id"))
     except Exception:
         if claimed:
             database.release_signal(sig_id)
@@ -1043,6 +1189,11 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
     cd_on, cd_mins = _is_pair_cooled_down(pair_name)
     if cd_on:
         return False, f"Охолодження пари ({cd_mins} хв після 2 LOSS)"
+    hs_on, hs_mins, hs_reason = _is_high_streak_cooled_down(pair_name, cand["strategy"])
+    if hs_on:
+        if hs_reason == "eod":
+            return False, f"Автостоп стратегії (стрік>7): до кінця доби ({hs_mins} хв)"
+        return False, f"Автопауза стратегії (стрік>7): ще {hs_mins} хв після 2 LOSS"
     try:
         mute_res = database.is_strategy_muted(cand["strategy"])
         if isinstance(mute_res, tuple) and mute_res[0]:
@@ -3127,7 +3278,7 @@ def _apply_v26_live_whitelist():
     """Одноразово застосовує готовий список V26 (89 схвалених + граничні кандидати),
     вимикає й приховує решту стратегій та вмикає approved_only=1."""
     try:
-        if database.get_bot_setting("live_v26_1_applied") == "1":
+        if database.get_bot_setting("live_v26_3_applied") == "1":
             return
         wl_path = Path(__file__).resolve().parent / "live_v26_whitelist.json"
         if not wl_path.exists():
@@ -3152,11 +3303,15 @@ def _apply_v26_live_whitelist():
             "created": wl.get("created", ""),
             "best_expiry": {},
             "best_exp_min": wl.get("best_exp_min", {}),
-            "bt_tier": "v26_1_live",
+            "bt_tier": "v26_3_live",
+            "high_streak_combos": wl.get("high_streak_combos", []),
         }, ensure_ascii=False))
         database.set_bot_setting("approved_only", "1")
-        database.set_bot_setting("live_v26_1_applied", "1")
-        logger.info("V26 live whitelist applied: %d combos, %d active, %d hidden", len(wl_set), len(active_set), len(deleted_list))
+        database.set_bot_setting("live_v26_3_applied", "1")
+        global _HS_COMBOS_CACHE
+        with _CFG_LOCK:
+            _HS_COMBOS_CACHE = {str(x) for x in (wl.get("high_streak_combos") or [])}
+        logger.info("V26.3 live whitelist applied: %d combos, %d active, %d hidden, %d high-streak cooldown", len(wl_set), len(active_set), len(deleted_list), len(wl.get("high_streak_combos") or []))
     except Exception as e:
         logger.warning("Не вдалося застосувати live_v26_whitelist.json: %s", e)
 

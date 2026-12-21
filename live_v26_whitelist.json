@@ -1,86 +1,21 @@
 {
-  "version": "v26.1",
-  "created": "2026-12-21 10:19",
-  "rule": "TrainWR>=52.0% (n>=20) AND OOS_WR>=54.5% (n>=20)",
+  "version": "v26.3",
+  "created": "2026-12-21 10:43",
+  "rule": "WinRate% >= 55.0% (all pairs, streak>7 auto-cooldown: 2L->1h, 3L->EOD)",
   "pairs_count": 21,
-  "combos_count": 148,
+  "combos_count": 528,
+  "high_streak_count": 23,
   "active_strategies": [
     "ALLIGATOR_15M",
     "ALLIGATOR_5M",
     "AO_ZERO_3M",
+    "BB_KC_REV_15M",
     "BB_KC_REV_5M",
     "BSTART_4CANDLES_1M",
     "CH4_BB_STOCH_1M",
-    "CP_FALL_WEDGE_15M",
-    "CP_RISE_WEDGE_15M",
-    "DEM_BB_5M",
-    "DIV_MACD_15M",
-    "DIV_MACD_5M",
-    "DIV_RSI_15M",
-    "DIV_RSI_5M",
-    "EXT_TN_SMC_3M",
-    "EXT_TN_SMC_5M",
-    "FVG_IMP_5M",
-    "ICHI_TK_15M",
-    "ICHI_TK_5M",
-    "INN_HURST_3M",
-    "INN_HURST_5M",
-    "INN_VWAP_DEV_1M",
-    "JUDAS_LON_5M",
-    "LW_SNIPER_15M",
-    "MACD_ADX_15M",
-    "MACD_ADX_5M",
-    "MA_STOCH_5M",
-    "MTF_PB_1M_15",
-    "MTF_PB_3M_15",
-    "MTF_PB_5M_60",
-    "ORB_LON_5M",
-    "ORB_NY_5M",
-    "PAT_FLAG_PB_3M",
-    "PAT_FLAG_PB_5M",
-    "PAT_MW_SWP_5M",
-    "PAT_PAR_CH_3M",
-    "PAT_PAR_CH_5M",
-    "PAT_TRI_BRK_3M",
-    "PA_3LS_5M",
-    "PA_PIN_BB_5M",
-    "PSAR_EMA_15M",
-    "QNT_CUSUM_BRK_5M",
-    "QNT_ENTROPY_REV_3M",
-    "QNT_ENTROPY_REV_5M",
-    "QNT_KAMA_ER_3M",
-    "QNT_OU_ZSCORE_5M",
-    "QNT_VPIN_SR_1M",
-    "QNT_VPIN_SR_5M",
-    "STOCH_EMA_SR_5M",
-    "STOCH_X_5M",
-    "ST_MOM_3M",
-    "ST_MOM_5M",
-    "TTM_SQZ_15M",
-    "V2_CCI150_5M",
-    "V2_RDIV10_3M",
-    "VALUE_CH_1M",
-    "VALUE_CH_5M",
-    "YT8_LVL_BB_1M",
-    "YT8_SQUEEZE_BRK_3M",
-    "YT8_SWEEP_RSI_5M"
-  ],
-  "deleted_strategies": [
-    "AO_TWIN_5M",
-    "BB_KC_REV_15M",
-    "BSTART_7STEPS_1M",
-    "BSTART_CONCEPT_1M",
-    "BSTART_OSENILO_1M",
-    "BSTART_OSENILO_5M",
-    "CCI_WPR_3M",
-    "CCI_WPR_5M",
-    "CH4_EMA_CTX_1M",
     "CLASSIC_FLAT_1M",
-    "CLASSIC_TREND_5M",
     "CORE_MR_15M",
     "CORE_MR_5M",
-    "CORE_PB_15M",
-    "CORE_PB_5M",
     "CP_ASC_TRI_15M",
     "CP_BULL_FLAG_15M",
     "CP_CH_FLAT_15M",
@@ -91,76 +26,142 @@
     "CP_DBL_BTM_15M",
     "CP_DESC_TRI_15M",
     "CP_EXPAND_TRI_15M",
+    "CP_FALL_WEDGE_15M",
     "CP_INV_HS_15M",
     "CP_PENNANT_15M",
     "CP_RECT_BRK_15M",
+    "CP_RISE_WEDGE_15M",
     "CP_SYM_TRI_15M",
     "CP_TRIPLE_BTM_15M",
     "CP_TRIPLE_TOP_15M",
     "CRSI_1M",
     "CRSI_5M",
+    "DEM_BB_5M",
+    "DIV_MACD_15M",
+    "DIV_RSI_15M",
+    "DIV_RSI_5M",
+    "EXH_STRK_1M",
+    "EXH_STRK_3M",
+    "EXT_ST_SAR_5M",
+    "EXT_TN_SMC_3M",
+    "EXT_TN_SMC_5M",
+    "HUBBA_5M",
+    "ICHI_TK_15M",
+    "ICHI_TK_5M",
+    "INN_HURST_3M",
+    "INN_HURST_5M",
+    "INN_KALMAN_3M",
+    "INN_KALMAN_5M",
+    "INN_VWAP_DEV_1M",
+    "INN_VWAP_DEV_3M",
+    "JUDAS_LON_5M",
+    "KC_RSI_5M",
+    "LINREG_5M",
+    "LW_SNIPER_15M",
+    "MACD_ADX_15M",
+    "MACD_ADX_5M",
+    "MA_STOCH_5M",
+    "MTF_PB_1M_15",
+    "MTF_PB_3M_15",
+    "MTF_PB_5M_60",
+    "ORB_LON_5M",
+    "ORB_NY_5M",
+    "OSC_CONS_3M",
+    "OSC_CONS_5M",
+    "PAT_FLAG_PB_3M",
+    "PAT_FLAG_PB_5M",
+    "PAT_MW_SWP_3M",
+    "PAT_MW_SWP_5M",
+    "PAT_PAR_CH_5M",
+    "PAT_TRI_BRK_3M",
+    "PAT_TRI_BRK_5M",
+    "PA_3LS_5M",
+    "PA_PIN_BB_5M",
+    "PIVOT_REV_5M",
+    "PSAR_EMA_15M",
+    "QNT_ENTROPY_REV_3M",
+    "QNT_ENTROPY_REV_5M",
+    "QNT_GK_EXP_5M",
+    "QNT_OU_ZSCORE_3M",
+    "QNT_OU_ZSCORE_5M",
+    "QNT_VPIN_SR_1M",
+    "QNT_VPIN_SR_5M",
+    "REV_BB3",
+    "REV_RSI7",
+    "SOROKIN_FVG_REB_5M",
+    "STARC_15M",
+    "STARC_5M",
+    "STOCH_EMA_SR_5M",
+    "ST_MOM_3M",
+    "ST_MOM_5M",
+    "TTM_SQZ_15M",
+    "V2_CCI150_5M",
+    "VALUE_CH_1M",
+    "VALUE_CH_5M",
+    "WT_CROSS_5M",
+    "YT8_LVL_BB_1M",
+    "YT8_LVL_BB_5M"
+  ],
+  "deleted_strategies": [
+    "AO_TWIN_5M",
+    "BSTART_7STEPS_1M",
+    "BSTART_CONCEPT_1M",
+    "BSTART_OSENILO_1M",
+    "BSTART_OSENILO_5M",
+    "CCI_WPR_3M",
+    "CCI_WPR_5M",
+    "CH4_EMA_CTX_1M",
+    "CLASSIC_TREND_5M",
+    "CORE_PB_15M",
+    "CORE_PB_5M",
+    "DIV_MACD_5M",
     "DONCH_BRK_5M",
     "DV_OBV_5M",
     "EMA_RIB_3M",
     "EMA_RIB_5M",
-    "EXH_STRK_1M",
-    "EXH_STRK_3M",
     "EXT_ST_SAR_3M",
-    "EXT_ST_SAR_5M",
     "FVG_IMP_3M",
+    "FVG_IMP_5M",
     "HA_EMA_5M",
-    "HUBBA_5M",
     "INN_EHLERS_3M",
     "INN_EHLERS_5M",
-    "INN_KALMAN_3M",
-    "INN_KALMAN_5M",
     "INN_SR_CONF_1M",
     "INN_SR_CONF_5M",
-    "INN_VWAP_DEV_3M",
-    "KC_RSI_5M",
-    "LINREG_5M",
     "LIQ_SWP_3M",
     "LIQ_SWP_5M",
     "LW_SNIPER_5M",
     "MR_VWAP_Z_5M",
-    "OSC_CONS_3M",
-    "OSC_CONS_5M",
-    "PAT_MW_SWP_3M",
+    "PAT_PAR_CH_3M",
     "PAT_SR_RET_3M",
     "PAT_SR_RET_5M",
-    "PAT_TRI_BRK_5M",
     "PA_ENG_SR_5M",
     "PA_FAKEY_5M",
     "PA_MHI_1M",
     "PA_OOPS_5M",
-    "PIVOT_REV_5M",
     "PSAR_EMA_5M",
     "QNT_CUSUM_BRK_3M",
-    "QNT_GK_EXP_5M",
+    "QNT_CUSUM_BRK_5M",
+    "QNT_KAMA_ER_3M",
     "QNT_KAMA_ER_5M",
-    "QNT_OU_ZSCORE_3M",
-    "REV_BB3",
     "REV_RSI14",
-    "REV_RSI7",
     "SM_OB_RET_5M",
     "SOROKIN_COMP_BRK_5M",
     "SOROKIN_FVG_FILL_3M",
-    "SOROKIN_FVG_REB_5M",
     "SOROKIN_SR_FLIP_5M",
-    "STARC_15M",
-    "STARC_5M",
+    "STOCH_X_5M",
     "TTM_SQZ_5M",
     "V2_CCI150_1M",
     "V2_ENG3_3M",
     "V2_IB_BRK_3M",
     "V2_NR5_3M",
+    "V2_RDIV10_3M",
     "V2_SRSI_1M",
-    "WT_CROSS_5M",
     "XPR_CCY_STR_5M",
     "XPR_SPREAD_Z_5M",
-    "YT8_LVL_BB_5M",
+    "YT8_SQUEEZE_BRK_3M",
     "YT8_SQUEEZE_BRK_5M",
-    "YT8_SWEEP_RSI_1M"
+    "YT8_SWEEP_RSI_1M",
+    "YT8_SWEEP_RSI_5M"
   ],
   "items": [
     [
@@ -169,11 +170,63 @@
     ],
     [
       "AUD/CAD",
-      "BSTART_4CANDLES_1M"
+      "BB_KC_REV_5M"
     ],
     [
       "AUD/CAD",
-      "EXT_TN_SMC_3M"
+      "CP_BULL_FLAG_15M"
+    ],
+    [
+      "AUD/CAD",
+      "CP_CH_TREND_15M"
+    ],
+    [
+      "AUD/CAD",
+      "CP_DBL_BTM_15M"
+    ],
+    [
+      "AUD/CAD",
+      "CP_PENNANT_15M"
+    ],
+    [
+      "AUD/CAD",
+      "CP_RECT_BRK_15M"
+    ],
+    [
+      "AUD/CAD",
+      "CP_TRIPLE_BTM_15M"
+    ],
+    [
+      "AUD/CAD",
+      "CP_TRIPLE_TOP_15M"
+    ],
+    [
+      "AUD/CAD",
+      "EXH_STRK_1M"
+    ],
+    [
+      "AUD/CAD",
+      "EXH_STRK_3M"
+    ],
+    [
+      "AUD/CAD",
+      "HUBBA_5M"
+    ],
+    [
+      "AUD/CAD",
+      "INN_VWAP_DEV_1M"
+    ],
+    [
+      "AUD/CAD",
+      "MACD_ADX_15M"
+    ],
+    [
+      "AUD/CAD",
+      "MTF_PB_1M_15"
+    ],
+    [
+      "AUD/CAD",
+      "PIVOT_REV_5M"
     ],
     [
       "AUD/CAD",
@@ -181,15 +234,111 @@
     ],
     [
       "AUD/CAD",
-      "QNT_VPIN_SR_1M"
+      "STARC_5M"
+    ],
+    [
+      "AUD/CAD",
+      "WT_CROSS_5M"
+    ],
+    [
+      "AUD/CAD",
+      "YT8_LVL_BB_5M"
     ],
     [
       "AUD/CHF",
-      "DEM_BB_5M"
+      "ALLIGATOR_15M"
     ],
     [
       "AUD/CHF",
-      "DIV_MACD_15M"
+      "BB_KC_REV_15M"
+    ],
+    [
+      "AUD/CHF",
+      "BB_KC_REV_5M"
+    ],
+    [
+      "AUD/CHF",
+      "CP_CH_TREND_15M"
+    ],
+    [
+      "AUD/CHF",
+      "CP_DBL_BTM_15M"
+    ],
+    [
+      "AUD/CHF",
+      "CP_FALL_WEDGE_15M"
+    ],
+    [
+      "AUD/CHF",
+      "CP_INV_HS_15M"
+    ],
+    [
+      "AUD/CHF",
+      "CP_RECT_BRK_15M"
+    ],
+    [
+      "AUD/CHF",
+      "CP_TRIPLE_TOP_15M"
+    ],
+    [
+      "AUD/CHF",
+      "CRSI_1M"
+    ],
+    [
+      "AUD/CHF",
+      "DIV_RSI_15M"
+    ],
+    [
+      "AUD/CHF",
+      "EXH_STRK_1M"
+    ],
+    [
+      "AUD/CHF",
+      "EXH_STRK_3M"
+    ],
+    [
+      "AUD/CHF",
+      "ICHI_TK_15M"
+    ],
+    [
+      "AUD/CHF",
+      "INN_VWAP_DEV_3M"
+    ],
+    [
+      "AUD/CHF",
+      "JUDAS_LON_5M"
+    ],
+    [
+      "AUD/CHF",
+      "KC_RSI_5M"
+    ],
+    [
+      "AUD/CHF",
+      "LINREG_5M"
+    ],
+    [
+      "AUD/CHF",
+      "MTF_PB_5M_60"
+    ],
+    [
+      "AUD/CHF",
+      "PIVOT_REV_5M"
+    ],
+    [
+      "AUD/CHF",
+      "REV_RSI7"
+    ],
+    [
+      "AUD/CHF",
+      "SOROKIN_FVG_REB_5M"
+    ],
+    [
+      "AUD/CHF",
+      "YT8_LVL_BB_1M"
+    ],
+    [
+      "AUD/JPY",
+      "BB_KC_REV_5M"
     ],
     [
       "AUD/JPY",
@@ -197,7 +346,51 @@
     ],
     [
       "AUD/JPY",
+      "CORE_MR_5M"
+    ],
+    [
+      "AUD/JPY",
+      "CP_CH_TREND_5M"
+    ],
+    [
+      "AUD/JPY",
+      "CP_PENNANT_15M"
+    ],
+    [
+      "AUD/JPY",
+      "CP_RECT_BRK_15M"
+    ],
+    [
+      "AUD/JPY",
       "DIV_RSI_5M"
+    ],
+    [
+      "AUD/JPY",
+      "EXH_STRK_3M"
+    ],
+    [
+      "AUD/JPY",
+      "INN_KALMAN_3M"
+    ],
+    [
+      "AUD/JPY",
+      "INN_VWAP_DEV_1M"
+    ],
+    [
+      "AUD/JPY",
+      "LINREG_5M"
+    ],
+    [
+      "AUD/JPY",
+      "MTF_PB_3M_15"
+    ],
+    [
+      "AUD/JPY",
+      "OSC_CONS_3M"
+    ],
+    [
+      "AUD/JPY",
+      "OSC_CONS_5M"
     ],
     [
       "AUD/JPY",
@@ -205,11 +398,55 @@
     ],
     [
       "AUD/JPY",
-      "PA_PIN_BB_5M"
+      "PAT_TRI_BRK_3M"
     ],
     [
       "AUD/JPY",
-      "QNT_KAMA_ER_3M"
+      "REV_RSI7"
+    ],
+    [
+      "AUD/JPY",
+      "STARC_5M"
+    ],
+    [
+      "AUD/USD",
+      "BB_KC_REV_5M"
+    ],
+    [
+      "AUD/USD",
+      "CP_BULL_FLAG_15M"
+    ],
+    [
+      "AUD/USD",
+      "CP_CH_TREND_5M"
+    ],
+    [
+      "AUD/USD",
+      "CP_DESC_TRI_15M"
+    ],
+    [
+      "AUD/USD",
+      "CP_EXPAND_TRI_15M"
+    ],
+    [
+      "AUD/USD",
+      "CP_INV_HS_15M"
+    ],
+    [
+      "AUD/USD",
+      "CP_PENNANT_15M"
+    ],
+    [
+      "AUD/USD",
+      "CP_RECT_BRK_15M"
+    ],
+    [
+      "AUD/USD",
+      "CP_TRIPLE_BTM_15M"
+    ],
+    [
+      "AUD/USD",
+      "CP_TRIPLE_TOP_15M"
     ],
     [
       "AUD/USD",
@@ -217,7 +454,19 @@
     ],
     [
       "AUD/USD",
-      "DIV_RSI_5M"
+      "DIV_RSI_15M"
+    ],
+    [
+      "AUD/USD",
+      "EXH_STRK_3M"
+    ],
+    [
+      "AUD/USD",
+      "INN_VWAP_DEV_1M"
+    ],
+    [
+      "AUD/USD",
+      "INN_VWAP_DEV_3M"
     ],
     [
       "AUD/USD",
@@ -225,15 +474,35 @@
     ],
     [
       "AUD/USD",
+      "MACD_ADX_15M"
+    ],
+    [
+      "AUD/USD",
+      "OSC_CONS_3M"
+    ],
+    [
+      "AUD/USD",
       "PAT_MW_SWP_5M"
     ],
     [
       "AUD/USD",
-      "PAT_TRI_BRK_3M"
+      "PSAR_EMA_15M"
     ],
     [
       "AUD/USD",
-      "PSAR_EMA_15M"
+      "STARC_15M"
+    ],
+    [
+      "CAD/CHF",
+      "ALLIGATOR_15M"
+    ],
+    [
+      "CAD/CHF",
+      "ALLIGATOR_5M"
+    ],
+    [
+      "CAD/CHF",
+      "BB_KC_REV_15M"
     ],
     [
       "CAD/CHF",
@@ -241,7 +510,43 @@
     ],
     [
       "CAD/CHF",
+      "CP_CH_FLAT_15M"
+    ],
+    [
+      "CAD/CHF",
+      "CP_CH_TREND_15M"
+    ],
+    [
+      "CAD/CHF",
+      "CP_CH_TREND_5M"
+    ],
+    [
+      "CAD/CHF",
+      "CP_EXPAND_TRI_15M"
+    ],
+    [
+      "CAD/CHF",
+      "CP_PENNANT_15M"
+    ],
+    [
+      "CAD/CHF",
+      "CP_RECT_BRK_15M"
+    ],
+    [
+      "CAD/CHF",
+      "CP_TRIPLE_BTM_15M"
+    ],
+    [
+      "CAD/CHF",
+      "EXT_ST_SAR_5M"
+    ],
+    [
+      "CAD/CHF",
       "INN_HURST_3M"
+    ],
+    [
+      "CAD/CHF",
+      "INN_KALMAN_3M"
     ],
     [
       "CAD/CHF",
@@ -249,11 +554,27 @@
     ],
     [
       "CAD/CHF",
+      "MACD_ADX_15M"
+    ],
+    [
+      "CAD/CHF",
       "MA_STOCH_5M"
     ],
     [
       "CAD/CHF",
+      "MTF_PB_3M_15"
+    ],
+    [
+      "CAD/CHF",
+      "MTF_PB_5M_60"
+    ],
+    [
+      "CAD/CHF",
       "PAT_FLAG_PB_3M"
+    ],
+    [
+      "CAD/CHF",
+      "PAT_MW_SWP_3M"
     ],
     [
       "CAD/CHF",
@@ -265,11 +586,79 @@
     ],
     [
       "CAD/CHF",
-      "V2_RDIV10_3M"
+      "REV_RSI7"
+    ],
+    [
+      "CAD/CHF",
+      "STARC_5M"
+    ],
+    [
+      "CAD/CHF",
+      "ST_MOM_5M"
     ],
     [
       "CAD/CHF",
       "YT8_LVL_BB_1M"
+    ],
+    [
+      "CAD/CHF",
+      "YT8_LVL_BB_5M"
+    ],
+    [
+      "CAD/JPY",
+      "BB_KC_REV_15M"
+    ],
+    [
+      "CAD/JPY",
+      "BB_KC_REV_5M"
+    ],
+    [
+      "CAD/JPY",
+      "CP_ASC_TRI_15M"
+    ],
+    [
+      "CAD/JPY",
+      "CP_BULL_FLAG_15M"
+    ],
+    [
+      "CAD/JPY",
+      "CP_CH_FLAT_5M"
+    ],
+    [
+      "CAD/JPY",
+      "CP_CH_TREND_15M"
+    ],
+    [
+      "CAD/JPY",
+      "CP_CH_TREND_5M"
+    ],
+    [
+      "CAD/JPY",
+      "CP_CUP_HANDLE_15M"
+    ],
+    [
+      "CAD/JPY",
+      "CP_DBL_BTM_15M"
+    ],
+    [
+      "CAD/JPY",
+      "CP_DESC_TRI_15M"
+    ],
+    [
+      "CAD/JPY",
+      "CP_EXPAND_TRI_15M"
+    ],
+    [
+      "CAD/JPY",
+      "CP_INV_HS_15M"
+    ],
+    [
+      "CAD/JPY",
+      "CP_PENNANT_15M"
+    ],
+    [
+      "CAD/JPY",
+      "CP_RECT_BRK_15M"
     ],
     [
       "CAD/JPY",
@@ -277,7 +666,11 @@
     ],
     [
       "CAD/JPY",
-      "DEM_BB_5M"
+      "CP_TRIPLE_BTM_15M"
+    ],
+    [
+      "CAD/JPY",
+      "CP_TRIPLE_TOP_15M"
     ],
     [
       "CAD/JPY",
@@ -285,7 +678,27 @@
     ],
     [
       "CAD/JPY",
-      "LW_SNIPER_15M"
+      "EXH_STRK_3M"
+    ],
+    [
+      "CAD/JPY",
+      "HUBBA_5M"
+    ],
+    [
+      "CAD/JPY",
+      "INN_VWAP_DEV_1M"
+    ],
+    [
+      "CAD/JPY",
+      "INN_VWAP_DEV_3M"
+    ],
+    [
+      "CAD/JPY",
+      "KC_RSI_5M"
+    ],
+    [
+      "CAD/JPY",
+      "MACD_ADX_15M"
     ],
     [
       "CAD/JPY",
@@ -293,23 +706,79 @@
     ],
     [
       "CAD/JPY",
-      "PAT_FLAG_PB_3M"
+      "MTF_PB_3M_15"
     ],
     [
       "CAD/JPY",
-      "PAT_TRI_BRK_3M"
+      "MTF_PB_5M_60"
     ],
     [
       "CAD/JPY",
-      "V2_CCI150_5M"
-    ],
-    [
-      "CAD/JPY",
-      "VALUE_CH_5M"
+      "OSC_CONS_3M"
     ],
     [
       "CAD/JPY",
       "YT8_LVL_BB_1M"
+    ],
+    [
+      "CAD/JPY",
+      "YT8_LVL_BB_5M"
+    ],
+    [
+      "CHF/JPY",
+      "AO_ZERO_3M"
+    ],
+    [
+      "CHF/JPY",
+      "BB_KC_REV_5M"
+    ],
+    [
+      "CHF/JPY",
+      "CLASSIC_FLAT_1M"
+    ],
+    [
+      "CHF/JPY",
+      "CORE_MR_15M"
+    ],
+    [
+      "CHF/JPY",
+      "CP_ASC_TRI_15M"
+    ],
+    [
+      "CHF/JPY",
+      "CP_CH_TREND_15M"
+    ],
+    [
+      "CHF/JPY",
+      "CP_CH_TREND_5M"
+    ],
+    [
+      "CHF/JPY",
+      "CP_DBL_BTM_15M"
+    ],
+    [
+      "CHF/JPY",
+      "CP_EXPAND_TRI_15M"
+    ],
+    [
+      "CHF/JPY",
+      "CP_INV_HS_15M"
+    ],
+    [
+      "CHF/JPY",
+      "CP_RECT_BRK_15M"
+    ],
+    [
+      "CHF/JPY",
+      "CP_SYM_TRI_15M"
+    ],
+    [
+      "CHF/JPY",
+      "CP_TRIPLE_BTM_15M"
+    ],
+    [
+      "CHF/JPY",
+      "CP_TRIPLE_TOP_15M"
     ],
     [
       "CHF/JPY",
@@ -317,7 +786,59 @@
     ],
     [
       "CHF/JPY",
-      "QNT_CUSUM_BRK_5M"
+      "EXH_STRK_1M"
+    ],
+    [
+      "CHF/JPY",
+      "EXH_STRK_3M"
+    ],
+    [
+      "CHF/JPY",
+      "HUBBA_5M"
+    ],
+    [
+      "CHF/JPY",
+      "ICHI_TK_5M"
+    ],
+    [
+      "CHF/JPY",
+      "INN_KALMAN_3M"
+    ],
+    [
+      "CHF/JPY",
+      "INN_KALMAN_5M"
+    ],
+    [
+      "CHF/JPY",
+      "INN_VWAP_DEV_1M"
+    ],
+    [
+      "CHF/JPY",
+      "INN_VWAP_DEV_3M"
+    ],
+    [
+      "CHF/JPY",
+      "LINREG_5M"
+    ],
+    [
+      "CHF/JPY",
+      "MTF_PB_5M_60"
+    ],
+    [
+      "CHF/JPY",
+      "ORB_LON_5M"
+    ],
+    [
+      "CHF/JPY",
+      "OSC_CONS_3M"
+    ],
+    [
+      "CHF/JPY",
+      "PA_PIN_BB_5M"
+    ],
+    [
+      "CHF/JPY",
+      "PIVOT_REV_5M"
     ],
     [
       "CHF/JPY",
@@ -326,6 +847,22 @@
     [
       "CHF/JPY",
       "QNT_VPIN_SR_1M"
+    ],
+    [
+      "CHF/JPY",
+      "QNT_VPIN_SR_5M"
+    ],
+    [
+      "CHF/JPY",
+      "REV_RSI7"
+    ],
+    [
+      "CHF/JPY",
+      "STARC_5M"
+    ],
+    [
+      "CHF/JPY",
+      "ST_MOM_5M"
     ],
     [
       "CHF/JPY",
@@ -341,7 +878,43 @@
     ],
     [
       "EUR/AUD",
+      "BB_KC_REV_5M"
+    ],
+    [
+      "EUR/AUD",
+      "CORE_MR_5M"
+    ],
+    [
+      "EUR/AUD",
+      "CP_CUP_HANDLE_15M"
+    ],
+    [
+      "EUR/AUD",
+      "CP_INV_HS_15M"
+    ],
+    [
+      "EUR/AUD",
+      "CP_RISE_WEDGE_15M"
+    ],
+    [
+      "EUR/AUD",
+      "CP_TRIPLE_BTM_15M"
+    ],
+    [
+      "EUR/AUD",
+      "CRSI_5M"
+    ],
+    [
+      "EUR/AUD",
       "DIV_RSI_15M"
+    ],
+    [
+      "EUR/AUD",
+      "EXH_STRK_1M"
+    ],
+    [
+      "EUR/AUD",
+      "EXH_STRK_3M"
     ],
     [
       "EUR/AUD",
@@ -357,7 +930,27 @@
     ],
     [
       "EUR/AUD",
+      "OSC_CONS_5M"
+    ],
+    [
+      "EUR/AUD",
+      "PSAR_EMA_15M"
+    ],
+    [
+      "EUR/AUD",
+      "QNT_ENTROPY_REV_5M"
+    ],
+    [
+      "EUR/AUD",
       "QNT_VPIN_SR_5M"
+    ],
+    [
+      "EUR/AUD",
+      "STARC_5M"
+    ],
+    [
+      "EUR/AUD",
+      "ST_MOM_5M"
     ],
     [
       "EUR/AUD",
@@ -365,11 +958,71 @@
     ],
     [
       "EUR/CAD",
-      "DIV_MACD_15M"
+      "CORE_MR_5M"
+    ],
+    [
+      "EUR/CAD",
+      "CP_CH_FLAT_15M"
+    ],
+    [
+      "EUR/CAD",
+      "CP_CH_TREND_5M"
+    ],
+    [
+      "EUR/CAD",
+      "CP_DBL_BTM_15M"
+    ],
+    [
+      "EUR/CAD",
+      "CP_DESC_TRI_15M"
+    ],
+    [
+      "EUR/CAD",
+      "CP_INV_HS_15M"
+    ],
+    [
+      "EUR/CAD",
+      "CP_PENNANT_15M"
+    ],
+    [
+      "EUR/CAD",
+      "CP_TRIPLE_TOP_15M"
+    ],
+    [
+      "EUR/CAD",
+      "DIV_RSI_15M"
+    ],
+    [
+      "EUR/CAD",
+      "EXH_STRK_1M"
+    ],
+    [
+      "EUR/CAD",
+      "EXT_TN_SMC_3M"
     ],
     [
       "EUR/CAD",
       "EXT_TN_SMC_5M"
+    ],
+    [
+      "EUR/CAD",
+      "HUBBA_5M"
+    ],
+    [
+      "EUR/CAD",
+      "INN_KALMAN_3M"
+    ],
+    [
+      "EUR/CAD",
+      "INN_KALMAN_5M"
+    ],
+    [
+      "EUR/CAD",
+      "INN_VWAP_DEV_3M"
+    ],
+    [
+      "EUR/CAD",
+      "LINREG_5M"
     ],
     [
       "EUR/CAD",
@@ -381,7 +1034,51 @@
     ],
     [
       "EUR/CAD",
+      "MTF_PB_3M_15"
+    ],
+    [
+      "EUR/CAD",
+      "MTF_PB_5M_60"
+    ],
+    [
+      "EUR/CAD",
+      "PAT_FLAG_PB_5M"
+    ],
+    [
+      "EUR/CAD",
+      "PAT_TRI_BRK_5M"
+    ],
+    [
+      "EUR/CAD",
+      "REV_BB3"
+    ],
+    [
+      "EUR/CAD",
+      "SOROKIN_FVG_REB_5M"
+    ],
+    [
+      "EUR/CAD",
       "STOCH_EMA_SR_5M"
+    ],
+    [
+      "EUR/CAD",
+      "YT8_LVL_BB_5M"
+    ],
+    [
+      "EUR/CHF",
+      "BB_KC_REV_15M"
+    ],
+    [
+      "EUR/CHF",
+      "CP_ASC_TRI_15M"
+    ],
+    [
+      "EUR/CHF",
+      "CP_CH_TREND_15M"
+    ],
+    [
+      "EUR/CHF",
+      "CP_DBL_BTM_15M"
     ],
     [
       "EUR/CHF",
@@ -389,7 +1086,51 @@
     ],
     [
       "EUR/CHF",
+      "CP_INV_HS_15M"
+    ],
+    [
+      "EUR/CHF",
+      "CP_PENNANT_15M"
+    ],
+    [
+      "EUR/CHF",
+      "CP_RECT_BRK_15M"
+    ],
+    [
+      "EUR/CHF",
+      "CP_TRIPLE_BTM_15M"
+    ],
+    [
+      "EUR/CHF",
+      "CP_TRIPLE_TOP_15M"
+    ],
+    [
+      "EUR/CHF",
       "DIV_RSI_5M"
+    ],
+    [
+      "EUR/CHF",
+      "EXH_STRK_1M"
+    ],
+    [
+      "EUR/CHF",
+      "EXH_STRK_3M"
+    ],
+    [
+      "EUR/CHF",
+      "HUBBA_5M"
+    ],
+    [
+      "EUR/CHF",
+      "INN_HURST_3M"
+    ],
+    [
+      "EUR/CHF",
+      "INN_KALMAN_5M"
+    ],
+    [
+      "EUR/CHF",
+      "INN_VWAP_DEV_1M"
     ],
     [
       "EUR/CHF",
@@ -397,7 +1138,7 @@
     ],
     [
       "EUR/CHF",
-      "MA_STOCH_5M"
+      "MTF_PB_1M_15"
     ],
     [
       "EUR/CHF",
@@ -405,15 +1146,35 @@
     ],
     [
       "EUR/CHF",
+      "OSC_CONS_3M"
+    ],
+    [
+      "EUR/CHF",
       "PAT_FLAG_PB_3M"
     ],
     [
       "EUR/CHF",
-      "PAT_PAR_CH_5M"
+      "QNT_ENTROPY_REV_3M"
     ],
     [
       "EUR/CHF",
-      "QNT_ENTROPY_REV_3M"
+      "QNT_ENTROPY_REV_5M"
+    ],
+    [
+      "EUR/CHF",
+      "QNT_OU_ZSCORE_5M"
+    ],
+    [
+      "EUR/CHF",
+      "REV_BB3"
+    ],
+    [
+      "EUR/CHF",
+      "STARC_15M"
+    ],
+    [
+      "EUR/CHF",
+      "STARC_5M"
     ],
     [
       "EUR/CHF",
@@ -424,12 +1185,20 @@
       "VALUE_CH_5M"
     ],
     [
+      "EUR/CHF",
+      "WT_CROSS_5M"
+    ],
+    [
+      "EUR/CHF",
+      "YT8_LVL_BB_1M"
+    ],
+    [
       "EUR/GBP",
       "ALLIGATOR_15M"
     ],
     [
       "EUR/GBP",
-      "AO_ZERO_3M"
+      "BB_KC_REV_5M"
     ],
     [
       "EUR/GBP",
@@ -437,7 +1206,51 @@
     ],
     [
       "EUR/GBP",
-      "DEM_BB_5M"
+      "CP_BULL_FLAG_15M"
+    ],
+    [
+      "EUR/GBP",
+      "CP_CH_FLAT_5M"
+    ],
+    [
+      "EUR/GBP",
+      "CP_CH_TREND_5M"
+    ],
+    [
+      "EUR/GBP",
+      "CP_DESC_TRI_15M"
+    ],
+    [
+      "EUR/GBP",
+      "CP_INV_HS_15M"
+    ],
+    [
+      "EUR/GBP",
+      "CP_PENNANT_15M"
+    ],
+    [
+      "EUR/GBP",
+      "CP_RECT_BRK_15M"
+    ],
+    [
+      "EUR/GBP",
+      "CP_TRIPLE_BTM_15M"
+    ],
+    [
+      "EUR/GBP",
+      "CP_TRIPLE_TOP_15M"
+    ],
+    [
+      "EUR/GBP",
+      "CRSI_1M"
+    ],
+    [
+      "EUR/GBP",
+      "EXH_STRK_3M"
+    ],
+    [
+      "EUR/GBP",
+      "HUBBA_5M"
     ],
     [
       "EUR/GBP",
@@ -445,19 +1258,99 @@
     ],
     [
       "EUR/GBP",
-      "PA_3LS_5M"
+      "INN_VWAP_DEV_3M"
+    ],
+    [
+      "EUR/GBP",
+      "KC_RSI_5M"
+    ],
+    [
+      "EUR/GBP",
+      "LINREG_5M"
+    ],
+    [
+      "EUR/GBP",
+      "OSC_CONS_3M"
+    ],
+    [
+      "EUR/GBP",
+      "OSC_CONS_5M"
+    ],
+    [
+      "EUR/GBP",
+      "PIVOT_REV_5M"
+    ],
+    [
+      "EUR/GBP",
+      "QNT_ENTROPY_REV_5M"
+    ],
+    [
+      "EUR/GBP",
+      "QNT_GK_EXP_5M"
+    ],
+    [
+      "EUR/GBP",
+      "REV_BB3"
+    ],
+    [
+      "EUR/GBP",
+      "REV_RSI7"
+    ],
+    [
+      "EUR/GBP",
+      "VALUE_CH_5M"
     ],
     [
       "EUR/GBP",
       "YT8_LVL_BB_1M"
     ],
     [
+      "EUR/GBP",
+      "YT8_LVL_BB_5M"
+    ],
+    [
       "EUR/JPY",
-      "ICHI_TK_15M"
+      "ALLIGATOR_15M"
+    ],
+    [
+      "EUR/JPY",
+      "BB_KC_REV_15M"
+    ],
+    [
+      "EUR/JPY",
+      "BB_KC_REV_5M"
+    ],
+    [
+      "EUR/JPY",
+      "CP_BULL_FLAG_15M"
+    ],
+    [
+      "EUR/JPY",
+      "CP_DBL_BTM_15M"
+    ],
+    [
+      "EUR/JPY",
+      "CP_INV_HS_15M"
+    ],
+    [
+      "EUR/JPY",
+      "CP_TRIPLE_BTM_15M"
     ],
     [
       "EUR/JPY",
       "INN_VWAP_DEV_1M"
+    ],
+    [
+      "EUR/JPY",
+      "INN_VWAP_DEV_3M"
+    ],
+    [
+      "EUR/JPY",
+      "KC_RSI_5M"
+    ],
+    [
+      "EUR/JPY",
+      "LINREG_5M"
     ],
     [
       "EUR/JPY",
@@ -469,11 +1362,31 @@
     ],
     [
       "EUR/JPY",
+      "OSC_CONS_3M"
+    ],
+    [
+      "EUR/JPY",
+      "OSC_CONS_5M"
+    ],
+    [
+      "EUR/JPY",
+      "PIVOT_REV_5M"
+    ],
+    [
+      "EUR/JPY",
       "QNT_ENTROPY_REV_5M"
     ],
     [
       "EUR/JPY",
       "QNT_VPIN_SR_5M"
+    ],
+    [
+      "EUR/JPY",
+      "REV_BB3"
+    ],
+    [
+      "EUR/JPY",
+      "STARC_5M"
     ],
     [
       "EUR/JPY",
@@ -484,8 +1397,44 @@
       "V2_CCI150_5M"
     ],
     [
+      "EUR/JPY",
+      "YT8_LVL_BB_1M"
+    ],
+    [
+      "EUR/JPY",
+      "YT8_LVL_BB_5M"
+    ],
+    [
       "EUR/USD",
-      "DIV_MACD_5M"
+      "BB_KC_REV_15M"
+    ],
+    [
+      "EUR/USD",
+      "CP_BULL_FLAG_15M"
+    ],
+    [
+      "EUR/USD",
+      "CP_CH_TREND_15M"
+    ],
+    [
+      "EUR/USD",
+      "CP_DBL_BTM_15M"
+    ],
+    [
+      "EUR/USD",
+      "CP_DESC_TRI_15M"
+    ],
+    [
+      "EUR/USD",
+      "CP_INV_HS_15M"
+    ],
+    [
+      "EUR/USD",
+      "CP_RECT_BRK_15M"
+    ],
+    [
+      "EUR/USD",
+      "EXH_STRK_3M"
     ],
     [
       "EUR/USD",
@@ -493,7 +1442,19 @@
     ],
     [
       "EUR/USD",
+      "HUBBA_5M"
+    ],
+    [
+      "EUR/USD",
+      "ICHI_TK_15M"
+    ],
+    [
+      "EUR/USD",
       "INN_HURST_5M"
+    ],
+    [
+      "EUR/USD",
+      "INN_VWAP_DEV_1M"
     ],
     [
       "EUR/USD",
@@ -501,27 +1462,55 @@
     ],
     [
       "EUR/USD",
+      "OSC_CONS_3M"
+    ],
+    [
+      "EUR/USD",
+      "OSC_CONS_5M"
+    ],
+    [
+      "EUR/USD",
+      "PIVOT_REV_5M"
+    ],
+    [
+      "EUR/USD",
       "QNT_VPIN_SR_5M"
     ],
     [
       "EUR/USD",
-      "V2_CCI150_5M"
+      "SOROKIN_FVG_REB_5M"
     ],
     [
       "EUR/USD",
-      "YT8_SWEEP_RSI_5M"
+      "WT_CROSS_5M"
     ],
     [
       "GBP/AUD",
-      "AO_ZERO_3M"
+      "BB_KC_REV_15M"
     ],
     [
       "GBP/AUD",
-      "CP_RISE_WEDGE_15M"
+      "BB_KC_REV_5M"
     ],
     [
       "GBP/AUD",
-      "DIV_RSI_15M"
+      "CP_ASC_TRI_15M"
+    ],
+    [
+      "GBP/AUD",
+      "CP_CH_FLAT_15M"
+    ],
+    [
+      "GBP/AUD",
+      "CP_CH_FLAT_5M"
+    ],
+    [
+      "GBP/AUD",
+      "CP_CH_TREND_15M"
+    ],
+    [
+      "GBP/AUD",
+      "CP_DBL_BTM_15M"
     ],
     [
       "GBP/AUD",
@@ -529,15 +1518,59 @@
     ],
     [
       "GBP/AUD",
+      "EXH_STRK_1M"
+    ],
+    [
+      "GBP/AUD",
+      "EXH_STRK_3M"
+    ],
+    [
+      "GBP/AUD",
+      "EXT_TN_SMC_5M"
+    ],
+    [
+      "GBP/AUD",
+      "ICHI_TK_15M"
+    ],
+    [
+      "GBP/AUD",
       "INN_VWAP_DEV_1M"
     ],
     [
       "GBP/AUD",
-      "PAT_TRI_BRK_3M"
+      "INN_VWAP_DEV_3M"
+    ],
+    [
+      "GBP/AUD",
+      "LINREG_5M"
+    ],
+    [
+      "GBP/AUD",
+      "MACD_ADX_5M"
+    ],
+    [
+      "GBP/AUD",
+      "OSC_CONS_3M"
+    ],
+    [
+      "GBP/AUD",
+      "PIVOT_REV_5M"
+    ],
+    [
+      "GBP/AUD",
+      "QNT_ENTROPY_REV_5M"
     ],
     [
       "GBP/AUD",
       "QNT_OU_ZSCORE_5M"
+    ],
+    [
+      "GBP/AUD",
+      "SOROKIN_FVG_REB_5M"
+    ],
+    [
+      "GBP/AUD",
+      "STARC_5M"
     ],
     [
       "GBP/CAD",
@@ -545,7 +1578,59 @@
     ],
     [
       "GBP/CAD",
-      "CH4_BB_STOCH_1M"
+      "CP_BULL_FLAG_15M"
+    ],
+    [
+      "GBP/CAD",
+      "CP_CH_FLAT_5M"
+    ],
+    [
+      "GBP/CAD",
+      "CP_DESC_TRI_15M"
+    ],
+    [
+      "GBP/CAD",
+      "CP_EXPAND_TRI_15M"
+    ],
+    [
+      "GBP/CAD",
+      "CP_INV_HS_15M"
+    ],
+    [
+      "GBP/CAD",
+      "CP_RECT_BRK_15M"
+    ],
+    [
+      "GBP/CAD",
+      "CP_TRIPLE_TOP_15M"
+    ],
+    [
+      "GBP/CAD",
+      "EXH_STRK_1M"
+    ],
+    [
+      "GBP/CAD",
+      "EXH_STRK_3M"
+    ],
+    [
+      "GBP/CAD",
+      "HUBBA_5M"
+    ],
+    [
+      "GBP/CAD",
+      "INN_VWAP_DEV_1M"
+    ],
+    [
+      "GBP/CAD",
+      "JUDAS_LON_5M"
+    ],
+    [
+      "GBP/CAD",
+      "LINREG_5M"
+    ],
+    [
+      "GBP/CAD",
+      "MACD_ADX_15M"
     ],
     [
       "GBP/CAD",
@@ -557,7 +1642,15 @@
     ],
     [
       "GBP/CAD",
+      "OSC_CONS_3M"
+    ],
+    [
+      "GBP/CAD",
       "PAT_FLAG_PB_5M"
+    ],
+    [
+      "GBP/CAD",
+      "PIVOT_REV_5M"
     ],
     [
       "GBP/CAD",
@@ -565,11 +1658,51 @@
     ],
     [
       "GBP/CAD",
-      "QNT_OU_ZSCORE_5M"
+      "STARC_5M"
     ],
     [
       "GBP/CAD",
       "V2_CCI150_5M"
+    ],
+    [
+      "GBP/CAD",
+      "YT8_LVL_BB_5M"
+    ],
+    [
+      "GBP/CHF",
+      "BB_KC_REV_5M"
+    ],
+    [
+      "GBP/CHF",
+      "CH4_BB_STOCH_1M"
+    ],
+    [
+      "GBP/CHF",
+      "CP_CH_FLAT_5M"
+    ],
+    [
+      "GBP/CHF",
+      "CP_CH_TREND_15M"
+    ],
+    [
+      "GBP/CHF",
+      "CP_CUP_HANDLE_15M"
+    ],
+    [
+      "GBP/CHF",
+      "CP_RISE_WEDGE_15M"
+    ],
+    [
+      "GBP/CHF",
+      "CP_SYM_TRI_15M"
+    ],
+    [
+      "GBP/CHF",
+      "CRSI_5M"
+    ],
+    [
+      "GBP/CHF",
+      "DIV_MACD_15M"
     ],
     [
       "GBP/CHF",
@@ -577,7 +1710,27 @@
     ],
     [
       "GBP/CHF",
+      "EXH_STRK_3M"
+    ],
+    [
+      "GBP/CHF",
+      "HUBBA_5M"
+    ],
+    [
+      "GBP/CHF",
       "INN_VWAP_DEV_1M"
+    ],
+    [
+      "GBP/CHF",
+      "INN_VWAP_DEV_3M"
+    ],
+    [
+      "GBP/CHF",
+      "KC_RSI_5M"
+    ],
+    [
+      "GBP/CHF",
+      "LINREG_5M"
     ],
     [
       "GBP/CHF",
@@ -586,6 +1739,10 @@
     [
       "GBP/CHF",
       "MACD_ADX_5M"
+    ],
+    [
+      "GBP/CHF",
+      "MTF_PB_5M_60"
     ],
     [
       "GBP/CHF",
@@ -601,15 +1758,23 @@
     ],
     [
       "GBP/CHF",
-      "PA_PIN_BB_5M"
-    ],
-    [
-      "GBP/CHF",
       "QNT_ENTROPY_REV_3M"
     ],
     [
       "GBP/CHF",
       "QNT_ENTROPY_REV_5M"
+    ],
+    [
+      "GBP/CHF",
+      "REV_BB3"
+    ],
+    [
+      "GBP/CHF",
+      "REV_RSI7"
+    ],
+    [
+      "GBP/CHF",
+      "ST_MOM_5M"
     ],
     [
       "GBP/CHF",
@@ -620,12 +1785,36 @@
       "YT8_LVL_BB_1M"
     ],
     [
-      "GBP/CHF",
-      "YT8_SQUEEZE_BRK_3M"
+      "GBP/JPY",
+      "ALLIGATOR_15M"
     ],
     [
       "GBP/JPY",
-      "ALLIGATOR_5M"
+      "BB_KC_REV_15M"
+    ],
+    [
+      "GBP/JPY",
+      "BB_KC_REV_5M"
+    ],
+    [
+      "GBP/JPY",
+      "BSTART_4CANDLES_1M"
+    ],
+    [
+      "GBP/JPY",
+      "CP_INV_HS_15M"
+    ],
+    [
+      "GBP/JPY",
+      "CP_PENNANT_15M"
+    ],
+    [
+      "GBP/JPY",
+      "CP_RECT_BRK_15M"
+    ],
+    [
+      "GBP/JPY",
+      "CP_SYM_TRI_15M"
     ],
     [
       "GBP/JPY",
@@ -633,11 +1822,35 @@
     ],
     [
       "GBP/JPY",
-      "DIV_RSI_5M"
+      "EXH_STRK_1M"
+    ],
+    [
+      "GBP/JPY",
+      "EXH_STRK_3M"
+    ],
+    [
+      "GBP/JPY",
+      "HUBBA_5M"
     ],
     [
       "GBP/JPY",
       "INN_HURST_5M"
+    ],
+    [
+      "GBP/JPY",
+      "INN_KALMAN_3M"
+    ],
+    [
+      "GBP/JPY",
+      "INN_VWAP_DEV_1M"
+    ],
+    [
+      "GBP/JPY",
+      "INN_VWAP_DEV_3M"
+    ],
+    [
+      "GBP/JPY",
+      "KC_RSI_5M"
     ],
     [
       "GBP/JPY",
@@ -649,19 +1862,103 @@
     ],
     [
       "GBP/JPY",
-      "PA_PIN_BB_5M"
+      "ORB_LON_5M"
+    ],
+    [
+      "GBP/JPY",
+      "OSC_CONS_3M"
+    ],
+    [
+      "GBP/JPY",
+      "PSAR_EMA_15M"
     ],
     [
       "GBP/JPY",
       "QNT_ENTROPY_REV_5M"
     ],
     [
-      "GBP/USD",
-      "ORB_LON_5M"
+      "GBP/JPY",
+      "REV_BB3"
+    ],
+    [
+      "GBP/JPY",
+      "REV_RSI7"
+    ],
+    [
+      "GBP/JPY",
+      "STARC_5M"
+    ],
+    [
+      "GBP/JPY",
+      "YT8_LVL_BB_1M"
     ],
     [
       "GBP/USD",
-      "PAT_PAR_CH_3M"
+      "ALLIGATOR_15M"
+    ],
+    [
+      "GBP/USD",
+      "BB_KC_REV_5M"
+    ],
+    [
+      "GBP/USD",
+      "CP_ASC_TRI_15M"
+    ],
+    [
+      "GBP/USD",
+      "CP_CH_TREND_5M"
+    ],
+    [
+      "GBP/USD",
+      "CP_CUP_HANDLE_15M"
+    ],
+    [
+      "GBP/USD",
+      "CP_DESC_TRI_15M"
+    ],
+    [
+      "GBP/USD",
+      "CP_PENNANT_15M"
+    ],
+    [
+      "GBP/USD",
+      "CP_RECT_BRK_15M"
+    ],
+    [
+      "GBP/USD",
+      "CP_TRIPLE_TOP_15M"
+    ],
+    [
+      "GBP/USD",
+      "EXH_STRK_1M"
+    ],
+    [
+      "GBP/USD",
+      "EXH_STRK_3M"
+    ],
+    [
+      "GBP/USD",
+      "EXT_TN_SMC_5M"
+    ],
+    [
+      "GBP/USD",
+      "INN_KALMAN_3M"
+    ],
+    [
+      "GBP/USD",
+      "INN_VWAP_DEV_1M"
+    ],
+    [
+      "GBP/USD",
+      "INN_VWAP_DEV_3M"
+    ],
+    [
+      "GBP/USD",
+      "MTF_PB_5M_60"
+    ],
+    [
+      "GBP/USD",
+      "ORB_LON_5M"
     ],
     [
       "GBP/USD",
@@ -673,7 +1970,11 @@
     ],
     [
       "GBP/USD",
-      "ST_MOM_5M"
+      "SOROKIN_FVG_REB_5M"
+    ],
+    [
+      "GBP/USD",
+      "STARC_5M"
     ],
     [
       "GBP/USD",
@@ -681,15 +1982,79 @@
     ],
     [
       "USD/CAD",
-      "MA_STOCH_5M"
+      "BB_KC_REV_15M"
     ],
     [
       "USD/CAD",
-      "PA_3LS_5M"
+      "BB_KC_REV_5M"
     ],
     [
       "USD/CAD",
-      "TTM_SQZ_15M"
+      "CP_BULL_FLAG_15M"
+    ],
+    [
+      "USD/CAD",
+      "CP_CH_TREND_15M"
+    ],
+    [
+      "USD/CAD",
+      "CP_CH_TREND_5M"
+    ],
+    [
+      "USD/CAD",
+      "CP_EXPAND_TRI_15M"
+    ],
+    [
+      "USD/CAD",
+      "CP_FALL_WEDGE_15M"
+    ],
+    [
+      "USD/CAD",
+      "CP_TRIPLE_BTM_15M"
+    ],
+    [
+      "USD/CAD",
+      "CP_TRIPLE_TOP_15M"
+    ],
+    [
+      "USD/CAD",
+      "CRSI_5M"
+    ],
+    [
+      "USD/CAD",
+      "EXH_STRK_1M"
+    ],
+    [
+      "USD/CAD",
+      "INN_VWAP_DEV_3M"
+    ],
+    [
+      "USD/CAD",
+      "MACD_ADX_15M"
+    ],
+    [
+      "USD/CAD",
+      "MTF_PB_1M_15"
+    ],
+    [
+      "USD/CAD",
+      "OSC_CONS_3M"
+    ],
+    [
+      "USD/CAD",
+      "QNT_GK_EXP_5M"
+    ],
+    [
+      "USD/CAD",
+      "SOROKIN_FVG_REB_5M"
+    ],
+    [
+      "USD/CAD",
+      "STARC_5M"
+    ],
+    [
+      "USD/CAD",
+      "WT_CROSS_5M"
     ],
     [
       "USD/CHF",
@@ -701,11 +2066,55 @@
     ],
     [
       "USD/CHF",
+      "BB_KC_REV_5M"
+    ],
+    [
+      "USD/CHF",
       "BSTART_4CANDLES_1M"
     ],
     [
       "USD/CHF",
-      "CP_RISE_WEDGE_15M"
+      "CP_ASC_TRI_15M"
+    ],
+    [
+      "USD/CHF",
+      "CP_BULL_FLAG_15M"
+    ],
+    [
+      "USD/CHF",
+      "CP_CH_TREND_5M"
+    ],
+    [
+      "USD/CHF",
+      "CP_DBL_BTM_15M"
+    ],
+    [
+      "USD/CHF",
+      "CP_FALL_WEDGE_15M"
+    ],
+    [
+      "USD/CHF",
+      "CP_PENNANT_15M"
+    ],
+    [
+      "USD/CHF",
+      "CP_SYM_TRI_15M"
+    ],
+    [
+      "USD/CHF",
+      "CP_TRIPLE_BTM_15M"
+    ],
+    [
+      "USD/CHF",
+      "CP_TRIPLE_TOP_15M"
+    ],
+    [
+      "USD/CHF",
+      "DIV_RSI_15M"
+    ],
+    [
+      "USD/CHF",
+      "EXH_STRK_1M"
     ],
     [
       "USD/CHF",
@@ -713,7 +2122,7 @@
     ],
     [
       "USD/CHF",
-      "FVG_IMP_5M"
+      "INN_KALMAN_3M"
     ],
     [
       "USD/CHF",
@@ -725,11 +2134,19 @@
     ],
     [
       "USD/CHF",
-      "PAT_PAR_CH_3M"
+      "ORB_LON_5M"
     ],
     [
       "USD/CHF",
-      "PA_PIN_BB_5M"
+      "PAT_MW_SWP_5M"
+    ],
+    [
+      "USD/CHF",
+      "PIVOT_REV_5M"
+    ],
+    [
+      "USD/CHF",
+      "PSAR_EMA_15M"
     ],
     [
       "USD/CHF",
@@ -737,11 +2154,91 @@
     ],
     [
       "USD/CHF",
-      "STOCH_X_5M"
+      "QNT_OU_ZSCORE_5M"
+    ],
+    [
+      "USD/CHF",
+      "REV_BB3"
+    ],
+    [
+      "USD/CHF",
+      "SOROKIN_FVG_REB_5M"
     ],
     [
       "USD/CHF",
       "ST_MOM_3M"
+    ],
+    [
+      "USD/CHF",
+      "TTM_SQZ_15M"
+    ],
+    [
+      "USD/CHF",
+      "WT_CROSS_5M"
+    ],
+    [
+      "USD/JPY",
+      "BB_KC_REV_15M"
+    ],
+    [
+      "USD/JPY",
+      "BB_KC_REV_5M"
+    ],
+    [
+      "USD/JPY",
+      "CP_BULL_FLAG_15M"
+    ],
+    [
+      "USD/JPY",
+      "CP_CH_TREND_15M"
+    ],
+    [
+      "USD/JPY",
+      "CP_CH_TREND_5M"
+    ],
+    [
+      "USD/JPY",
+      "CP_DESC_TRI_15M"
+    ],
+    [
+      "USD/JPY",
+      "CP_TRIPLE_BTM_15M"
+    ],
+    [
+      "USD/JPY",
+      "DIV_RSI_5M"
+    ],
+    [
+      "USD/JPY",
+      "HUBBA_5M"
+    ],
+    [
+      "USD/JPY",
+      "INN_KALMAN_5M"
+    ],
+    [
+      "USD/JPY",
+      "INN_VWAP_DEV_3M"
+    ],
+    [
+      "USD/JPY",
+      "MACD_ADX_15M"
+    ],
+    [
+      "USD/JPY",
+      "MTF_PB_5M_60"
+    ],
+    [
+      "USD/JPY",
+      "OSC_CONS_3M"
+    ],
+    [
+      "USD/JPY",
+      "OSC_CONS_5M"
+    ],
+    [
+      "USD/JPY",
+      "PA_3LS_5M"
     ],
     [
       "USD/JPY",
@@ -753,157 +2250,586 @@
     ],
     [
       "USD/JPY",
+      "QNT_ENTROPY_REV_3M"
+    ],
+    [
+      "USD/JPY",
+      "QNT_OU_ZSCORE_3M"
+    ],
+    [
+      "USD/JPY",
       "QNT_OU_ZSCORE_5M"
+    ],
+    [
+      "USD/JPY",
+      "REV_RSI7"
+    ],
+    [
+      "USD/JPY",
+      "STOCH_EMA_SR_5M"
+    ],
+    [
+      "USD/JPY",
+      "WT_CROSS_5M"
+    ],
+    [
+      "USD/JPY",
+      "YT8_LVL_BB_5M"
     ]
   ],
   "best_exp_min": {
     "AUD/CAD|ALLIGATOR_5M": 15,
-    "AUD/CAD|BSTART_4CANDLES_1M": 1,
-    "AUD/CAD|EXT_TN_SMC_3M": 3,
+    "AUD/CAD|BB_KC_REV_5M": 10,
+    "AUD/CAD|CP_BULL_FLAG_15M": 45,
+    "AUD/CAD|CP_CH_TREND_15M": 60,
+    "AUD/CAD|CP_DBL_BTM_15M": 15,
+    "AUD/CAD|CP_PENNANT_15M": 45,
+    "AUD/CAD|CP_RECT_BRK_15M": 45,
+    "AUD/CAD|CP_TRIPLE_BTM_15M": 45,
+    "AUD/CAD|CP_TRIPLE_TOP_15M": 15,
+    "AUD/CAD|EXH_STRK_1M": 1,
+    "AUD/CAD|EXH_STRK_3M": 6,
+    "AUD/CAD|HUBBA_5M": 15,
+    "AUD/CAD|INN_VWAP_DEV_1M": 3,
+    "AUD/CAD|MACD_ADX_15M": 30,
+    "AUD/CAD|MTF_PB_1M_15": 5,
+    "AUD/CAD|PIVOT_REV_5M": 15,
     "AUD/CAD|QNT_OU_ZSCORE_5M": 15,
-    "AUD/CAD|QNT_VPIN_SR_1M": 3,
-    "AUD/CHF|DEM_BB_5M": 5,
-    "AUD/CHF|DIV_MACD_15M": 30,
+    "AUD/CAD|STARC_5M": 15,
+    "AUD/CAD|WT_CROSS_5M": 5,
+    "AUD/CAD|YT8_LVL_BB_5M": 10,
+    "AUD/CHF|ALLIGATOR_15M": 15,
+    "AUD/CHF|BB_KC_REV_15M": 30,
+    "AUD/CHF|BB_KC_REV_5M": 15,
+    "AUD/CHF|CP_CH_TREND_15M": 60,
+    "AUD/CHF|CP_DBL_BTM_15M": 45,
+    "AUD/CHF|CP_FALL_WEDGE_15M": 30,
+    "AUD/CHF|CP_INV_HS_15M": 60,
+    "AUD/CHF|CP_RECT_BRK_15M": 60,
+    "AUD/CHF|CP_TRIPLE_TOP_15M": 60,
+    "AUD/CHF|CRSI_1M": 3,
+    "AUD/CHF|DIV_RSI_15M": 45,
+    "AUD/CHF|EXH_STRK_1M": 5,
+    "AUD/CHF|EXH_STRK_3M": 6,
+    "AUD/CHF|ICHI_TK_15M": 60,
+    "AUD/CHF|INN_VWAP_DEV_3M": 9,
+    "AUD/CHF|JUDAS_LON_5M": 5,
+    "AUD/CHF|KC_RSI_5M": 5,
+    "AUD/CHF|LINREG_5M": 15,
+    "AUD/CHF|MTF_PB_5M_60": 15,
+    "AUD/CHF|PIVOT_REV_5M": 15,
+    "AUD/CHF|REV_RSI7": 45,
+    "AUD/CHF|SOROKIN_FVG_REB_5M": 5,
+    "AUD/CHF|YT8_LVL_BB_1M": 1,
+    "AUD/JPY|BB_KC_REV_5M": 15,
     "AUD/JPY|BSTART_4CANDLES_1M": 1,
+    "AUD/JPY|CORE_MR_5M": 10,
+    "AUD/JPY|CP_CH_TREND_5M": 20,
+    "AUD/JPY|CP_PENNANT_15M": 45,
+    "AUD/JPY|CP_RECT_BRK_15M": 60,
     "AUD/JPY|DIV_RSI_5M": 15,
+    "AUD/JPY|EXH_STRK_3M": 3,
+    "AUD/JPY|INN_KALMAN_3M": 6,
+    "AUD/JPY|INN_VWAP_DEV_1M": 5,
+    "AUD/JPY|LINREG_5M": 15,
+    "AUD/JPY|MTF_PB_3M_15": 6,
+    "AUD/JPY|OSC_CONS_3M": 6,
+    "AUD/JPY|OSC_CONS_5M": 15,
     "AUD/JPY|PAT_PAR_CH_5M": 10,
-    "AUD/JPY|PA_PIN_BB_5M": 10,
-    "AUD/JPY|QNT_KAMA_ER_3M": 9,
+    "AUD/JPY|PAT_TRI_BRK_3M": 9,
+    "AUD/JPY|REV_RSI7": 45,
+    "AUD/JPY|STARC_5M": 15,
+    "AUD/USD|BB_KC_REV_5M": 15,
+    "AUD/USD|CP_BULL_FLAG_15M": 45,
+    "AUD/USD|CP_CH_TREND_5M": 10,
+    "AUD/USD|CP_DESC_TRI_15M": 45,
+    "AUD/USD|CP_EXPAND_TRI_15M": 45,
+    "AUD/USD|CP_INV_HS_15M": 30,
+    "AUD/USD|CP_PENNANT_15M": 45,
+    "AUD/USD|CP_RECT_BRK_15M": 15,
+    "AUD/USD|CP_TRIPLE_BTM_15M": 30,
+    "AUD/USD|CP_TRIPLE_TOP_15M": 30,
     "AUD/USD|DIV_MACD_15M": 30,
-    "AUD/USD|DIV_RSI_5M": 5,
+    "AUD/USD|DIV_RSI_15M": 45,
+    "AUD/USD|EXH_STRK_3M": 3,
+    "AUD/USD|INN_VWAP_DEV_1M": 5,
+    "AUD/USD|INN_VWAP_DEV_3M": 3,
     "AUD/USD|JUDAS_LON_5M": 5,
+    "AUD/USD|MACD_ADX_15M": 30,
+    "AUD/USD|OSC_CONS_3M": 6,
     "AUD/USD|PAT_MW_SWP_5M": 10,
-    "AUD/USD|PAT_TRI_BRK_3M": 9,
     "AUD/USD|PSAR_EMA_15M": 45,
+    "AUD/USD|STARC_15M": 30,
+    "CAD/CHF|ALLIGATOR_15M": 15,
+    "CAD/CHF|ALLIGATOR_5M": 7,
+    "CAD/CHF|BB_KC_REV_15M": 30,
     "CAD/CHF|BSTART_4CANDLES_1M": 1,
+    "CAD/CHF|CP_CH_FLAT_15M": 60,
+    "CAD/CHF|CP_CH_TREND_15M": 60,
+    "CAD/CHF|CP_CH_TREND_5M": 20,
+    "CAD/CHF|CP_EXPAND_TRI_15M": 45,
+    "CAD/CHF|CP_PENNANT_15M": 45,
+    "CAD/CHF|CP_RECT_BRK_15M": 45,
+    "CAD/CHF|CP_TRIPLE_BTM_15M": 15,
+    "CAD/CHF|EXT_ST_SAR_5M": 5,
     "CAD/CHF|INN_HURST_3M": 6,
+    "CAD/CHF|INN_KALMAN_3M": 6,
     "CAD/CHF|INN_VWAP_DEV_1M": 3,
+    "CAD/CHF|MACD_ADX_15M": 15,
     "CAD/CHF|MA_STOCH_5M": 10,
+    "CAD/CHF|MTF_PB_3M_15": 10,
+    "CAD/CHF|MTF_PB_5M_60": 15,
     "CAD/CHF|PAT_FLAG_PB_3M": 3,
+    "CAD/CHF|PAT_MW_SWP_3M": 6,
     "CAD/CHF|QNT_ENTROPY_REV_5M": 10,
     "CAD/CHF|QNT_OU_ZSCORE_5M": 10,
-    "CAD/CHF|V2_RDIV10_3M": 9,
+    "CAD/CHF|REV_RSI7": 45,
+    "CAD/CHF|STARC_5M": 15,
+    "CAD/CHF|ST_MOM_5M": 5,
     "CAD/CHF|YT8_LVL_BB_1M": 5,
+    "CAD/CHF|YT8_LVL_BB_5M": 10,
+    "CAD/JPY|BB_KC_REV_15M": 30,
+    "CAD/JPY|BB_KC_REV_5M": 15,
+    "CAD/JPY|CP_ASC_TRI_15M": 45,
+    "CAD/JPY|CP_BULL_FLAG_15M": 45,
+    "CAD/JPY|CP_CH_FLAT_5M": 20,
+    "CAD/JPY|CP_CH_TREND_15M": 60,
+    "CAD/JPY|CP_CH_TREND_5M": 15,
+    "CAD/JPY|CP_CUP_HANDLE_15M": 45,
+    "CAD/JPY|CP_DBL_BTM_15M": 45,
+    "CAD/JPY|CP_DESC_TRI_15M": 45,
+    "CAD/JPY|CP_EXPAND_TRI_15M": 45,
+    "CAD/JPY|CP_INV_HS_15M": 15,
+    "CAD/JPY|CP_PENNANT_15M": 45,
+    "CAD/JPY|CP_RECT_BRK_15M": 15,
     "CAD/JPY|CP_RISE_WEDGE_15M": 30,
-    "CAD/JPY|DEM_BB_5M": 5,
+    "CAD/JPY|CP_TRIPLE_BTM_15M": 45,
+    "CAD/JPY|CP_TRIPLE_TOP_15M": 30,
     "CAD/JPY|DIV_MACD_15M": 60,
-    "CAD/JPY|LW_SNIPER_15M": 30,
+    "CAD/JPY|EXH_STRK_3M": 6,
+    "CAD/JPY|HUBBA_5M": 10,
+    "CAD/JPY|INN_VWAP_DEV_1M": 1,
+    "CAD/JPY|INN_VWAP_DEV_3M": 3,
+    "CAD/JPY|KC_RSI_5M": 5,
+    "CAD/JPY|MACD_ADX_15M": 30,
     "CAD/JPY|MTF_PB_1M_15": 1,
-    "CAD/JPY|PAT_FLAG_PB_3M": 6,
-    "CAD/JPY|PAT_TRI_BRK_3M": 9,
-    "CAD/JPY|V2_CCI150_5M": 10,
-    "CAD/JPY|VALUE_CH_5M": 15,
+    "CAD/JPY|MTF_PB_3M_15": 6,
+    "CAD/JPY|MTF_PB_5M_60": 5,
+    "CAD/JPY|OSC_CONS_3M": 6,
     "CAD/JPY|YT8_LVL_BB_1M": 1,
+    "CAD/JPY|YT8_LVL_BB_5M": 10,
+    "CHF/JPY|AO_ZERO_3M": 3,
+    "CHF/JPY|BB_KC_REV_5M": 5,
+    "CHF/JPY|CLASSIC_FLAT_1M": 5,
+    "CHF/JPY|CORE_MR_15M": 15,
+    "CHF/JPY|CP_ASC_TRI_15M": 45,
+    "CHF/JPY|CP_CH_TREND_15M": 60,
+    "CHF/JPY|CP_CH_TREND_5M": 20,
+    "CHF/JPY|CP_DBL_BTM_15M": 15,
+    "CHF/JPY|CP_EXPAND_TRI_15M": 45,
+    "CHF/JPY|CP_INV_HS_15M": 60,
+    "CHF/JPY|CP_RECT_BRK_15M": 30,
+    "CHF/JPY|CP_SYM_TRI_15M": 60,
+    "CHF/JPY|CP_TRIPLE_BTM_15M": 30,
+    "CHF/JPY|CP_TRIPLE_TOP_15M": 30,
     "CHF/JPY|DIV_MACD_15M": 45,
-    "CHF/JPY|QNT_CUSUM_BRK_5M": 5,
+    "CHF/JPY|EXH_STRK_1M": 5,
+    "CHF/JPY|EXH_STRK_3M": 3,
+    "CHF/JPY|HUBBA_5M": 10,
+    "CHF/JPY|ICHI_TK_5M": 5,
+    "CHF/JPY|INN_KALMAN_3M": 6,
+    "CHF/JPY|INN_KALMAN_5M": 10,
+    "CHF/JPY|INN_VWAP_DEV_1M": 5,
+    "CHF/JPY|INN_VWAP_DEV_3M": 9,
+    "CHF/JPY|LINREG_5M": 10,
+    "CHF/JPY|MTF_PB_5M_60": 5,
+    "CHF/JPY|ORB_LON_5M": 15,
+    "CHF/JPY|OSC_CONS_3M": 6,
+    "CHF/JPY|PA_PIN_BB_5M": 10,
+    "CHF/JPY|PIVOT_REV_5M": 15,
     "CHF/JPY|QNT_OU_ZSCORE_5M": 5,
     "CHF/JPY|QNT_VPIN_SR_1M": 5,
+    "CHF/JPY|QNT_VPIN_SR_5M": 5,
+    "CHF/JPY|REV_RSI7": 45,
+    "CHF/JPY|STARC_5M": 15,
+    "CHF/JPY|ST_MOM_5M": 15,
     "CHF/JPY|VALUE_CH_1M": 1,
     "CHF/JPY|VALUE_CH_5M": 15,
     "CHF/JPY|YT8_LVL_BB_1M": 1,
+    "EUR/AUD|BB_KC_REV_5M": 5,
+    "EUR/AUD|CORE_MR_5M": 10,
+    "EUR/AUD|CP_CUP_HANDLE_15M": 45,
+    "EUR/AUD|CP_INV_HS_15M": 15,
+    "EUR/AUD|CP_RISE_WEDGE_15M": 30,
+    "EUR/AUD|CP_TRIPLE_BTM_15M": 45,
+    "EUR/AUD|CRSI_5M": 15,
     "EUR/AUD|DIV_RSI_15M": 60,
+    "EUR/AUD|EXH_STRK_1M": 5,
+    "EUR/AUD|EXH_STRK_3M": 3,
     "EUR/AUD|ICHI_TK_5M": 15,
     "EUR/AUD|MACD_ADX_15M": 15,
     "EUR/AUD|MTF_PB_3M_15": 3,
+    "EUR/AUD|OSC_CONS_5M": 15,
+    "EUR/AUD|PSAR_EMA_15M": 45,
+    "EUR/AUD|QNT_ENTROPY_REV_5M": 15,
     "EUR/AUD|QNT_VPIN_SR_5M": 5,
+    "EUR/AUD|STARC_5M": 15,
+    "EUR/AUD|ST_MOM_5M": 15,
     "EUR/AUD|TTM_SQZ_15M": 15,
-    "EUR/CAD|DIV_MACD_15M": 15,
+    "EUR/CAD|CORE_MR_5M": 10,
+    "EUR/CAD|CP_CH_FLAT_15M": 60,
+    "EUR/CAD|CP_CH_TREND_5M": 20,
+    "EUR/CAD|CP_DBL_BTM_15M": 30,
+    "EUR/CAD|CP_DESC_TRI_15M": 45,
+    "EUR/CAD|CP_INV_HS_15M": 45,
+    "EUR/CAD|CP_PENNANT_15M": 45,
+    "EUR/CAD|CP_TRIPLE_TOP_15M": 60,
+    "EUR/CAD|DIV_RSI_15M": 15,
+    "EUR/CAD|EXH_STRK_1M": 3,
+    "EUR/CAD|EXT_TN_SMC_3M": 6,
     "EUR/CAD|EXT_TN_SMC_5M": 10,
+    "EUR/CAD|HUBBA_5M": 10,
+    "EUR/CAD|INN_KALMAN_3M": 6,
+    "EUR/CAD|INN_KALMAN_5M": 10,
+    "EUR/CAD|INN_VWAP_DEV_3M": 3,
+    "EUR/CAD|LINREG_5M": 5,
     "EUR/CAD|MA_STOCH_5M": 15,
     "EUR/CAD|MTF_PB_1M_15": 5,
+    "EUR/CAD|MTF_PB_3M_15": 3,
+    "EUR/CAD|MTF_PB_5M_60": 15,
+    "EUR/CAD|PAT_FLAG_PB_5M": 10,
+    "EUR/CAD|PAT_TRI_BRK_5M": 5,
+    "EUR/CAD|REV_BB3": 60,
+    "EUR/CAD|SOROKIN_FVG_REB_5M": 5,
     "EUR/CAD|STOCH_EMA_SR_5M": 15,
+    "EUR/CAD|YT8_LVL_BB_5M": 10,
+    "EUR/CHF|BB_KC_REV_15M": 45,
+    "EUR/CHF|CP_ASC_TRI_15M": 45,
+    "EUR/CHF|CP_CH_TREND_15M": 60,
+    "EUR/CHF|CP_DBL_BTM_15M": 30,
     "EUR/CHF|CP_FALL_WEDGE_15M": 60,
+    "EUR/CHF|CP_INV_HS_15M": 15,
+    "EUR/CHF|CP_PENNANT_15M": 45,
+    "EUR/CHF|CP_RECT_BRK_15M": 15,
+    "EUR/CHF|CP_TRIPLE_BTM_15M": 15,
+    "EUR/CHF|CP_TRIPLE_TOP_15M": 30,
     "EUR/CHF|DIV_RSI_5M": 10,
+    "EUR/CHF|EXH_STRK_1M": 3,
+    "EUR/CHF|EXH_STRK_3M": 3,
+    "EUR/CHF|HUBBA_5M": 5,
+    "EUR/CHF|INN_HURST_3M": 6,
+    "EUR/CHF|INN_KALMAN_5M": 10,
+    "EUR/CHF|INN_VWAP_DEV_1M": 5,
     "EUR/CHF|LW_SNIPER_15M": 60,
-    "EUR/CHF|MA_STOCH_5M": 5,
+    "EUR/CHF|MTF_PB_1M_15": 1,
     "EUR/CHF|ORB_LON_5M": 15,
+    "EUR/CHF|OSC_CONS_3M": 6,
     "EUR/CHF|PAT_FLAG_PB_3M": 3,
-    "EUR/CHF|PAT_PAR_CH_5M": 5,
     "EUR/CHF|QNT_ENTROPY_REV_3M": 6,
+    "EUR/CHF|QNT_ENTROPY_REV_5M": 10,
+    "EUR/CHF|QNT_OU_ZSCORE_5M": 5,
+    "EUR/CHF|REV_BB3": 60,
+    "EUR/CHF|STARC_15M": 30,
+    "EUR/CHF|STARC_5M": 15,
     "EUR/CHF|ST_MOM_3M": 6,
     "EUR/CHF|VALUE_CH_5M": 15,
+    "EUR/CHF|WT_CROSS_5M": 15,
+    "EUR/CHF|YT8_LVL_BB_1M": 5,
     "EUR/GBP|ALLIGATOR_15M": 45,
-    "EUR/GBP|AO_ZERO_3M": 6,
+    "EUR/GBP|BB_KC_REV_5M": 5,
     "EUR/GBP|BSTART_4CANDLES_1M": 1,
-    "EUR/GBP|DEM_BB_5M": 15,
+    "EUR/GBP|CP_BULL_FLAG_15M": 15,
+    "EUR/GBP|CP_CH_FLAT_5M": 20,
+    "EUR/GBP|CP_CH_TREND_5M": 10,
+    "EUR/GBP|CP_DESC_TRI_15M": 45,
+    "EUR/GBP|CP_INV_HS_15M": 15,
+    "EUR/GBP|CP_PENNANT_15M": 45,
+    "EUR/GBP|CP_RECT_BRK_15M": 45,
+    "EUR/GBP|CP_TRIPLE_BTM_15M": 60,
+    "EUR/GBP|CP_TRIPLE_TOP_15M": 60,
+    "EUR/GBP|CRSI_1M": 3,
+    "EUR/GBP|EXH_STRK_3M": 9,
+    "EUR/GBP|HUBBA_5M": 10,
     "EUR/GBP|INN_VWAP_DEV_1M": 5,
-    "EUR/GBP|PA_3LS_5M": 15,
+    "EUR/GBP|INN_VWAP_DEV_3M": 3,
+    "EUR/GBP|KC_RSI_5M": 5,
+    "EUR/GBP|LINREG_5M": 15,
+    "EUR/GBP|OSC_CONS_3M": 6,
+    "EUR/GBP|OSC_CONS_5M": 15,
+    "EUR/GBP|PIVOT_REV_5M": 15,
+    "EUR/GBP|QNT_ENTROPY_REV_5M": 5,
+    "EUR/GBP|QNT_GK_EXP_5M": 10,
+    "EUR/GBP|REV_BB3": 60,
+    "EUR/GBP|REV_RSI7": 45,
+    "EUR/GBP|VALUE_CH_5M": 5,
     "EUR/GBP|YT8_LVL_BB_1M": 5,
-    "EUR/JPY|ICHI_TK_15M": 15,
+    "EUR/GBP|YT8_LVL_BB_5M": 10,
+    "EUR/JPY|ALLIGATOR_15M": 30,
+    "EUR/JPY|BB_KC_REV_15M": 30,
+    "EUR/JPY|BB_KC_REV_5M": 5,
+    "EUR/JPY|CP_BULL_FLAG_15M": 45,
+    "EUR/JPY|CP_DBL_BTM_15M": 45,
+    "EUR/JPY|CP_INV_HS_15M": 15,
+    "EUR/JPY|CP_TRIPLE_BTM_15M": 60,
     "EUR/JPY|INN_VWAP_DEV_1M": 3,
+    "EUR/JPY|INN_VWAP_DEV_3M": 9,
+    "EUR/JPY|KC_RSI_5M": 5,
+    "EUR/JPY|LINREG_5M": 15,
     "EUR/JPY|MTF_PB_3M_15": 10,
     "EUR/JPY|MTF_PB_5M_60": 10,
+    "EUR/JPY|OSC_CONS_3M": 6,
+    "EUR/JPY|OSC_CONS_5M": 15,
+    "EUR/JPY|PIVOT_REV_5M": 15,
     "EUR/JPY|QNT_ENTROPY_REV_5M": 10,
     "EUR/JPY|QNT_VPIN_SR_5M": 10,
+    "EUR/JPY|REV_BB3": 60,
+    "EUR/JPY|STARC_5M": 15,
     "EUR/JPY|ST_MOM_5M": 5,
     "EUR/JPY|V2_CCI150_5M": 15,
-    "EUR/USD|DIV_MACD_5M": 5,
+    "EUR/JPY|YT8_LVL_BB_1M": 5,
+    "EUR/JPY|YT8_LVL_BB_5M": 10,
+    "EUR/USD|BB_KC_REV_15M": 60,
+    "EUR/USD|CP_BULL_FLAG_15M": 45,
+    "EUR/USD|CP_CH_TREND_15M": 60,
+    "EUR/USD|CP_DBL_BTM_15M": 30,
+    "EUR/USD|CP_DESC_TRI_15M": 45,
+    "EUR/USD|CP_INV_HS_15M": 45,
+    "EUR/USD|CP_RECT_BRK_15M": 30,
+    "EUR/USD|EXH_STRK_3M": 6,
     "EUR/USD|EXT_TN_SMC_3M": 6,
+    "EUR/USD|HUBBA_5M": 15,
+    "EUR/USD|ICHI_TK_15M": 30,
     "EUR/USD|INN_HURST_5M": 5,
+    "EUR/USD|INN_VWAP_DEV_1M": 3,
     "EUR/USD|MTF_PB_1M_15": 5,
+    "EUR/USD|OSC_CONS_3M": 6,
+    "EUR/USD|OSC_CONS_5M": 15,
+    "EUR/USD|PIVOT_REV_5M": 15,
     "EUR/USD|QNT_VPIN_SR_5M": 15,
-    "EUR/USD|V2_CCI150_5M": 10,
-    "EUR/USD|YT8_SWEEP_RSI_5M": 15,
-    "GBP/AUD|AO_ZERO_3M": 6,
-    "GBP/AUD|CP_RISE_WEDGE_15M": 30,
-    "GBP/AUD|DIV_RSI_15M": 60,
+    "EUR/USD|SOROKIN_FVG_REB_5M": 5,
+    "EUR/USD|WT_CROSS_5M": 15,
+    "GBP/AUD|BB_KC_REV_15M": 60,
+    "GBP/AUD|BB_KC_REV_5M": 5,
+    "GBP/AUD|CP_ASC_TRI_15M": 45,
+    "GBP/AUD|CP_CH_FLAT_15M": 60,
+    "GBP/AUD|CP_CH_FLAT_5M": 20,
+    "GBP/AUD|CP_CH_TREND_15M": 60,
+    "GBP/AUD|CP_DBL_BTM_15M": 45,
     "GBP/AUD|DIV_RSI_5M": 15,
+    "GBP/AUD|EXH_STRK_1M": 3,
+    "GBP/AUD|EXH_STRK_3M": 3,
+    "GBP/AUD|EXT_TN_SMC_5M": 10,
+    "GBP/AUD|ICHI_TK_15M": 15,
     "GBP/AUD|INN_VWAP_DEV_1M": 3,
-    "GBP/AUD|PAT_TRI_BRK_3M": 9,
+    "GBP/AUD|INN_VWAP_DEV_3M": 6,
+    "GBP/AUD|LINREG_5M": 15,
+    "GBP/AUD|MACD_ADX_5M": 5,
+    "GBP/AUD|OSC_CONS_3M": 6,
+    "GBP/AUD|PIVOT_REV_5M": 15,
+    "GBP/AUD|QNT_ENTROPY_REV_5M": 15,
     "GBP/AUD|QNT_OU_ZSCORE_5M": 5,
+    "GBP/AUD|SOROKIN_FVG_REB_5M": 5,
+    "GBP/AUD|STARC_5M": 15,
     "GBP/CAD|BB_KC_REV_5M": 15,
-    "GBP/CAD|CH4_BB_STOCH_1M": 3,
+    "GBP/CAD|CP_BULL_FLAG_15M": 45,
+    "GBP/CAD|CP_CH_FLAT_5M": 20,
+    "GBP/CAD|CP_DESC_TRI_15M": 45,
+    "GBP/CAD|CP_EXPAND_TRI_15M": 45,
+    "GBP/CAD|CP_INV_HS_15M": 60,
+    "GBP/CAD|CP_RECT_BRK_15M": 45,
+    "GBP/CAD|CP_TRIPLE_TOP_15M": 60,
+    "GBP/CAD|EXH_STRK_1M": 3,
+    "GBP/CAD|EXH_STRK_3M": 3,
+    "GBP/CAD|HUBBA_5M": 15,
+    "GBP/CAD|INN_VWAP_DEV_1M": 1,
+    "GBP/CAD|JUDAS_LON_5M": 15,
+    "GBP/CAD|LINREG_5M": 5,
+    "GBP/CAD|MACD_ADX_15M": 60,
     "GBP/CAD|ORB_LON_5M": 15,
     "GBP/CAD|ORB_NY_5M": 10,
+    "GBP/CAD|OSC_CONS_3M": 6,
     "GBP/CAD|PAT_FLAG_PB_5M": 5,
+    "GBP/CAD|PIVOT_REV_5M": 15,
     "GBP/CAD|QNT_ENTROPY_REV_5M": 15,
-    "GBP/CAD|QNT_OU_ZSCORE_5M": 5,
+    "GBP/CAD|STARC_5M": 15,
     "GBP/CAD|V2_CCI150_5M": 5,
+    "GBP/CAD|YT8_LVL_BB_5M": 15,
+    "GBP/CHF|BB_KC_REV_5M": 5,
+    "GBP/CHF|CH4_BB_STOCH_1M": 5,
+    "GBP/CHF|CP_CH_FLAT_5M": 20,
+    "GBP/CHF|CP_CH_TREND_15M": 60,
+    "GBP/CHF|CP_CUP_HANDLE_15M": 45,
+    "GBP/CHF|CP_RISE_WEDGE_15M": 15,
+    "GBP/CHF|CP_SYM_TRI_15M": 30,
+    "GBP/CHF|CRSI_5M": 15,
+    "GBP/CHF|DIV_MACD_15M": 60,
     "GBP/CHF|DIV_RSI_15M": 45,
+    "GBP/CHF|EXH_STRK_3M": 6,
+    "GBP/CHF|HUBBA_5M": 15,
     "GBP/CHF|INN_VWAP_DEV_1M": 1,
+    "GBP/CHF|INN_VWAP_DEV_3M": 3,
+    "GBP/CHF|KC_RSI_5M": 5,
+    "GBP/CHF|LINREG_5M": 10,
     "GBP/CHF|LW_SNIPER_15M": 60,
     "GBP/CHF|MACD_ADX_5M": 5,
+    "GBP/CHF|MTF_PB_5M_60": 10,
     "GBP/CHF|ORB_LON_5M": 15,
     "GBP/CHF|PAT_MW_SWP_5M": 15,
     "GBP/CHF|PAT_PAR_CH_5M": 15,
-    "GBP/CHF|PA_PIN_BB_5M": 15,
     "GBP/CHF|QNT_ENTROPY_REV_3M": 6,
     "GBP/CHF|QNT_ENTROPY_REV_5M": 5,
+    "GBP/CHF|REV_BB3": 60,
+    "GBP/CHF|REV_RSI7": 45,
+    "GBP/CHF|ST_MOM_5M": 15,
     "GBP/CHF|V2_CCI150_5M": 10,
     "GBP/CHF|YT8_LVL_BB_1M": 3,
-    "GBP/CHF|YT8_SQUEEZE_BRK_3M": 3,
-    "GBP/JPY|ALLIGATOR_5M": 5,
+    "GBP/JPY|ALLIGATOR_15M": 45,
+    "GBP/JPY|BB_KC_REV_15M": 30,
+    "GBP/JPY|BB_KC_REV_5M": 5,
+    "GBP/JPY|BSTART_4CANDLES_1M": 1,
+    "GBP/JPY|CP_INV_HS_15M": 45,
+    "GBP/JPY|CP_PENNANT_15M": 45,
+    "GBP/JPY|CP_RECT_BRK_15M": 60,
+    "GBP/JPY|CP_SYM_TRI_15M": 45,
     "GBP/JPY|DEM_BB_5M": 15,
-    "GBP/JPY|DIV_RSI_5M": 5,
+    "GBP/JPY|EXH_STRK_1M": 3,
+    "GBP/JPY|EXH_STRK_3M": 6,
+    "GBP/JPY|HUBBA_5M": 5,
     "GBP/JPY|INN_HURST_5M": 5,
+    "GBP/JPY|INN_KALMAN_3M": 6,
+    "GBP/JPY|INN_VWAP_DEV_1M": 5,
+    "GBP/JPY|INN_VWAP_DEV_3M": 9,
+    "GBP/JPY|KC_RSI_5M": 5,
     "GBP/JPY|MACD_ADX_15M": 60,
     "GBP/JPY|MTF_PB_1M_15": 3,
-    "GBP/JPY|PA_PIN_BB_5M": 10,
+    "GBP/JPY|ORB_LON_5M": 15,
+    "GBP/JPY|OSC_CONS_3M": 6,
+    "GBP/JPY|PSAR_EMA_15M": 45,
     "GBP/JPY|QNT_ENTROPY_REV_5M": 15,
+    "GBP/JPY|REV_BB3": 60,
+    "GBP/JPY|REV_RSI7": 45,
+    "GBP/JPY|STARC_5M": 15,
+    "GBP/JPY|YT8_LVL_BB_1M": 1,
+    "GBP/USD|ALLIGATOR_15M": 15,
+    "GBP/USD|BB_KC_REV_5M": 10,
+    "GBP/USD|CP_ASC_TRI_15M": 45,
+    "GBP/USD|CP_CH_TREND_5M": 15,
+    "GBP/USD|CP_CUP_HANDLE_15M": 45,
+    "GBP/USD|CP_DESC_TRI_15M": 45,
+    "GBP/USD|CP_PENNANT_15M": 45,
+    "GBP/USD|CP_RECT_BRK_15M": 15,
+    "GBP/USD|CP_TRIPLE_TOP_15M": 45,
+    "GBP/USD|EXH_STRK_1M": 3,
+    "GBP/USD|EXH_STRK_3M": 6,
+    "GBP/USD|EXT_TN_SMC_5M": 5,
+    "GBP/USD|INN_KALMAN_3M": 6,
+    "GBP/USD|INN_VWAP_DEV_1M": 3,
+    "GBP/USD|INN_VWAP_DEV_3M": 6,
+    "GBP/USD|MTF_PB_5M_60": 15,
     "GBP/USD|ORB_LON_5M": 5,
-    "GBP/USD|PAT_PAR_CH_3M": 9,
     "GBP/USD|QNT_ENTROPY_REV_3M": 6,
     "GBP/USD|QNT_OU_ZSCORE_5M": 10,
-    "GBP/USD|ST_MOM_5M": 15,
+    "GBP/USD|SOROKIN_FVG_REB_5M": 5,
+    "GBP/USD|STARC_5M": 15,
     "GBP/USD|YT8_LVL_BB_1M": 3,
-    "USD/CAD|MA_STOCH_5M": 15,
-    "USD/CAD|PA_3LS_5M": 15,
-    "USD/CAD|TTM_SQZ_15M": 15,
+    "USD/CAD|BB_KC_REV_15M": 45,
+    "USD/CAD|BB_KC_REV_5M": 15,
+    "USD/CAD|CP_BULL_FLAG_15M": 45,
+    "USD/CAD|CP_CH_TREND_15M": 60,
+    "USD/CAD|CP_CH_TREND_5M": 20,
+    "USD/CAD|CP_EXPAND_TRI_15M": 45,
+    "USD/CAD|CP_FALL_WEDGE_15M": 60,
+    "USD/CAD|CP_TRIPLE_BTM_15M": 30,
+    "USD/CAD|CP_TRIPLE_TOP_15M": 60,
+    "USD/CAD|CRSI_5M": 15,
+    "USD/CAD|EXH_STRK_1M": 3,
+    "USD/CAD|INN_VWAP_DEV_3M": 9,
+    "USD/CAD|MACD_ADX_15M": 15,
+    "USD/CAD|MTF_PB_1M_15": 3,
+    "USD/CAD|OSC_CONS_3M": 6,
+    "USD/CAD|QNT_GK_EXP_5M": 5,
+    "USD/CAD|SOROKIN_FVG_REB_5M": 5,
+    "USD/CAD|STARC_5M": 15,
+    "USD/CAD|WT_CROSS_5M": 5,
     "USD/CHF|ALLIGATOR_15M": 45,
     "USD/CHF|ALLIGATOR_5M": 10,
+    "USD/CHF|BB_KC_REV_5M": 15,
     "USD/CHF|BSTART_4CANDLES_1M": 3,
-    "USD/CHF|CP_RISE_WEDGE_15M": 45,
+    "USD/CHF|CP_ASC_TRI_15M": 45,
+    "USD/CHF|CP_BULL_FLAG_15M": 45,
+    "USD/CHF|CP_CH_TREND_5M": 20,
+    "USD/CHF|CP_DBL_BTM_15M": 30,
+    "USD/CHF|CP_FALL_WEDGE_15M": 45,
+    "USD/CHF|CP_PENNANT_15M": 45,
+    "USD/CHF|CP_SYM_TRI_15M": 60,
+    "USD/CHF|CP_TRIPLE_BTM_15M": 45,
+    "USD/CHF|CP_TRIPLE_TOP_15M": 60,
+    "USD/CHF|DIV_RSI_15M": 30,
+    "USD/CHF|EXH_STRK_1M": 3,
     "USD/CHF|EXT_TN_SMC_3M": 3,
-    "USD/CHF|FVG_IMP_5M": 5,
+    "USD/CHF|INN_KALMAN_3M": 6,
     "USD/CHF|MTF_PB_1M_15": 3,
     "USD/CHF|MTF_PB_3M_15": 10,
-    "USD/CHF|PAT_PAR_CH_3M": 9,
-    "USD/CHF|PA_PIN_BB_5M": 5,
+    "USD/CHF|ORB_LON_5M": 15,
+    "USD/CHF|PAT_MW_SWP_5M": 15,
+    "USD/CHF|PIVOT_REV_5M": 15,
+    "USD/CHF|PSAR_EMA_15M": 45,
     "USD/CHF|QNT_ENTROPY_REV_3M": 9,
-    "USD/CHF|STOCH_X_5M": 10,
+    "USD/CHF|QNT_OU_ZSCORE_5M": 5,
+    "USD/CHF|REV_BB3": 60,
+    "USD/CHF|SOROKIN_FVG_REB_5M": 5,
     "USD/CHF|ST_MOM_3M": 9,
+    "USD/CHF|TTM_SQZ_15M": 45,
+    "USD/CHF|WT_CROSS_5M": 5,
+    "USD/JPY|BB_KC_REV_15M": 30,
+    "USD/JPY|BB_KC_REV_5M": 15,
+    "USD/JPY|CP_BULL_FLAG_15M": 45,
+    "USD/JPY|CP_CH_TREND_15M": 60,
+    "USD/JPY|CP_CH_TREND_5M": 20,
+    "USD/JPY|CP_DESC_TRI_15M": 45,
+    "USD/JPY|CP_TRIPLE_BTM_15M": 30,
+    "USD/JPY|DIV_RSI_5M": 10,
+    "USD/JPY|HUBBA_5M": 15,
+    "USD/JPY|INN_KALMAN_5M": 10,
+    "USD/JPY|INN_VWAP_DEV_3M": 6,
+    "USD/JPY|MACD_ADX_15M": 30,
+    "USD/JPY|MTF_PB_5M_60": 10,
+    "USD/JPY|OSC_CONS_3M": 6,
+    "USD/JPY|OSC_CONS_5M": 15,
+    "USD/JPY|PA_3LS_5M": 15,
     "USD/JPY|PA_PIN_BB_5M": 5,
     "USD/JPY|PSAR_EMA_15M": 60,
-    "USD/JPY|QNT_OU_ZSCORE_5M": 5
-  }
+    "USD/JPY|QNT_ENTROPY_REV_3M": 3,
+    "USD/JPY|QNT_OU_ZSCORE_3M": 3,
+    "USD/JPY|QNT_OU_ZSCORE_5M": 5,
+    "USD/JPY|REV_RSI7": 45,
+    "USD/JPY|STOCH_EMA_SR_5M": 10,
+    "USD/JPY|WT_CROSS_5M": 5,
+    "USD/JPY|YT8_LVL_BB_5M": 10
+  },
+  "high_streak_combos": [
+    "AUD/JPY|BSTART_4CANDLES_1M",
+    "AUD/JPY|PAT_TRI_BRK_3M",
+    "CAD/CHF|PAT_MW_SWP_3M",
+    "CHF/JPY|DIV_MACD_15M",
+    "CHF/JPY|VALUE_CH_1M",
+    "CHF/JPY|VALUE_CH_5M",
+    "EUR/AUD|TTM_SQZ_15M",
+    "EUR/CAD|DIV_RSI_15M",
+    "EUR/CHF|INN_HURST_3M",
+    "EUR/CHF|YT8_LVL_BB_1M",
+    "EUR/JPY|V2_CCI150_5M",
+    "GBP/AUD|MACD_ADX_5M",
+    "GBP/AUD|QNT_OU_ZSCORE_5M",
+    "GBP/CAD|JUDAS_LON_5M",
+    "GBP/CAD|ORB_NY_5M",
+    "GBP/CAD|V2_CCI150_5M",
+    "GBP/CHF|CH4_BB_STOCH_1M",
+    "GBP/CHF|PAT_MW_SWP_5M",
+    "GBP/CHF|PAT_PAR_CH_5M",
+    "GBP/CHF|V2_CCI150_5M",
+    "USD/CHF|BSTART_4CANDLES_1M",
+    "USD/CHF|ORB_LON_5M",
+    "USD/JPY|DIV_RSI_5M"
+  ]
 }
