@@ -3127,7 +3127,7 @@ def _apply_v26_live_whitelist():
     """Одноразово застосовує готовий список V26 (89 схвалених + граничні кандидати),
     вимикає й приховує решту стратегій та вмикає approved_only=1."""
     try:
-        if database.get_bot_setting("live_v26_applied") == "1":
+        if database.get_bot_setting("live_v26_1_applied") == "1":
             return
         wl_path = Path(__file__).resolve().parent / "live_v26_whitelist.json"
         if not wl_path.exists():
@@ -3152,10 +3152,10 @@ def _apply_v26_live_whitelist():
             "created": wl.get("created", ""),
             "best_expiry": {},
             "best_exp_min": wl.get("best_exp_min", {}),
-            "bt_tier": "v26_live",
+            "bt_tier": "v26_1_live",
         }, ensure_ascii=False))
         database.set_bot_setting("approved_only", "1")
-        database.set_bot_setting("live_v26_applied", "1")
+        database.set_bot_setting("live_v26_1_applied", "1")
         logger.info("V26 live whitelist applied: %d combos, %d active, %d hidden", len(wl_set), len(active_set), len(deleted_list))
     except Exception as e:
         logger.warning("Не вдалося застосувати live_v26_whitelist.json: %s", e)
