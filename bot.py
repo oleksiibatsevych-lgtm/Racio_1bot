@@ -1113,8 +1113,14 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
                 if ml_prob is not None:
                     cand["ml_prob"] = round(ml_prob, 3)
 
-            best_exp_mode = _approved_info().get("best_expiry", {}).get(f"{pair_name}|{cand['strategy']}")
-            if best_exp_mode == "FIX":
+            _app_meta = _approved_info()
+            _seg_key = f"{pair_name}|{cand['strategy']}"
+            _best_min = _app_meta.get("best_exp_min", {}).get(_seg_key)
+            best_exp_mode = _app_meta.get("best_expiry", {}).get(_seg_key)
+            if _best_min:
+                cand["suggested_exp"] = max(1, min(240, int(_best_min)))
+                cand["exp_mode"] = "FIX"
+            elif best_exp_mode == "FIX":
                 cand["suggested_exp"] = int(STRATEGIES_META.get(cand["strategy"], {}).get("exp") or get_strategy_expiration(cand))
                 cand["exp_mode"] = "FIX"
             elif best_exp_mode == "DYN":
@@ -3117,6 +3123,44 @@ def start_journal_reminder_loop():
     threading.Thread(target=_loop, daemon=True).start()
 
 
+def _apply_v26_live_whitelist():
+    """Одноразово застосовує готовий список V26 (89 схвалених + граничні кандидати),
+    вимикає й приховує решту стратегій та вмикає approved_only=1."""
+    try:
+        if database.get_bot_setting("live_v26_applied") == "1":
+            return
+        wl_path = Path(__file__).resolve().parent / "live_v26_whitelist.json"
+        if not wl_path.exists():
+            return
+        wl = json.loads(wl_path.read_text(encoding="utf-8"))
+        wl_items = wl.get("items") or []
+        wl_set = {(str(p), str(s)) for p, s in wl_items}
+        active_set = {str(s) for s in (wl.get("active_strategies") or [])}
+        deleted_list = [str(s) for s in (wl.get("deleted_strategies") or [])]
+
+        for p_name in PAIRS_MAP:
+            for skey in list(STRATEGIES_META.keys()):
+                database.set_pair_strategy_status(p_name, skey, (p_name, skey) in wl_set)
+        for skey in list(STRATEGIES_META.keys()):
+            strategies_status[skey] = skey in active_set
+        if "save_deleted_strategies" in globals() and callable(globals()["save_deleted_strategies"]):
+            globals()["save_deleted_strategies"](deleted_list)
+        else:
+            database.set_bot_setting("deleted_strategies", json.dumps(deleted_list, ensure_ascii=False))
+        database.set_bot_setting("approved_segments", json.dumps({
+            "items": wl_items,
+            "created": wl.get("created", ""),
+            "best_expiry": {},
+            "best_exp_min": wl.get("best_exp_min", {}),
+            "bt_tier": "v26_live",
+        }, ensure_ascii=False))
+        database.set_bot_setting("approved_only", "1")
+        database.set_bot_setting("live_v26_applied", "1")
+        logger.info("V26 live whitelist applied: %d combos, %d active, %d hidden", len(wl_set), len(active_set), len(deleted_list))
+    except Exception as e:
+        logger.warning("Не вдалося застосувати live_v26_whitelist.json: %s", e)
+
+
 def main():
     global bot
     token = os.environ.get("TELEGRAM_TOKEN")
@@ -3126,6 +3170,7 @@ def main():
         logger.warning("ADMIN_IDS не задано: адмін-команди заблоковано.")
     bot = Bot(token=token)
     database.init_db()
+    _apply_v26_live_whitelist()
     AUTO_SCAN_CHATS.update(c for c in database.get_autoscan_chats() if is_allowed(c, c))
     if not ADMIN_IDS and not ALLOWED_CHAT_IDS:
         logger.warning("ADMIN_IDS і ALLOWED_CHAT_IDS порожні: бот відкритий для всіх.")
