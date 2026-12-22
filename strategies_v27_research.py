@@ -75,10 +75,21 @@ def eval_v27_strategy(df: pd.DataFrame, strategy_key: str, ind: dict | None = No
     if n < 60:
         return np.zeros(n, dtype=np.int8)
 
-    o = df["Open"].to_numpy(dtype=float)
-    h = df["High"].to_numpy(dtype=float)
-    l = df["Low"].to_numpy(dtype=float)
-    c = df["Close"].to_numpy(dtype=float)
+    def _col(ind_key: str, df_names: tuple[str, ...]) -> np.ndarray:
+        if ind and ind_key in ind and ind[ind_key] is not None:
+            return np.asarray(ind[ind_key], dtype=float)
+        cols_lower = {str(col).lower(): col for col in df.columns}
+        for nm in df_names:
+            if nm in df.columns:
+                return df[nm].to_numpy(dtype=float)
+            if nm.lower() in cols_lower:
+                return df[cols_lower[nm.lower()]].to_numpy(dtype=float)
+        raise KeyError(df_names[0])
+
+    o = _col("o", ("open", "Open"))
+    h = _col("h", ("high", "High"))
+    l = _col("l", ("low", "Low"))
+    c = _col("c", ("close", "Close"))
     p_o, p_c = _prev(o, 1), _prev(c, 1)
     rng = np.maximum(h - l, 1e-12)
     body = np.abs(c - o)
