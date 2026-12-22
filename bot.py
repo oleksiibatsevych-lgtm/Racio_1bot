@@ -137,8 +137,8 @@ TOGGLES = {
 
 BT_DELAYS = ("5", "15", "30", "45", "60")  # секунд від закриття свічки до відкриття угоди вручну
 FULL_BACKTEST_TIMEOUT_SEC = 12 * 3600
-BT_TIERS = ("v24", "med", "lb50", "oos57", "top5")
-BT_TIER_SHORT = {"v24": "WR≥50%", "med": "WR≥55%", "lb50": "LB≥50%", "oos57": "OOS≥57%", "top5": "TOP-5"}
+BT_TIERS = ("v24", "med", "lb50", "oos57")
+BT_TIER_SHORT = {"v24": "WR≥50%", "med": "WR≥55%", "lb50": "LB≥50%", "oos57": "OOS≥57%"}
 
 
 def _pair_strategies_header(pair: str) -> str:
@@ -324,6 +324,37 @@ def _record_high_streak_outcome(pair_name: str, strategy_key: str, result: str, 
             logger.debug("ignored exception", exc_info=True)
 
 
+_CONF_WEIGHTS_CACHE = None
+
+
+def _get_pair_confluence_weights(pair_name: str) -> dict:
+    global _CONF_WEIGHTS_CACHE
+    with _CFG_LOCK:
+        if _CONF_WEIGHTS_CACHE is None:
+            cw = {}
+            try:
+                raw = database.get_all_bot_settings().get("approved_segments")
+                if raw:
+                    data = json.loads(raw)
+                    if isinstance(data.get("confluence_weights"), dict):
+                        cw = {str(k): float(v) for k, v in data["confluence_weights"].items()}
+            except Exception:
+                logger.debug("ignored exception", exc_info=True)
+            if not cw:
+                try:
+                    wl_path = Path(__file__).resolve().parent / "live_v26_whitelist.json"
+                    if wl_path.exists():
+                        wl = json.loads(wl_path.read_text(encoding="utf-8"))
+                        if isinstance(wl.get("confluence_weights"), dict):
+                            cw = {str(k): float(v) for k, v in wl["confluence_weights"].items()}
+                except Exception:
+                    logger.debug("ignored exception", exc_info=True)
+            _CONF_WEIGHTS_CACHE = cw
+        cw_all = _CONF_WEIGHTS_CACHE
+    prefix = f"{normalize_pair_name(pair_name)}|"
+    return {k[len(prefix):]: v for k, v in cw_all.items() if k.startswith(prefix)}
+
+
 def _today_stats_line(chat_id) -> str:
     try:
         rows = database.get_chat_signals(chat_id, since=period_start("today", get_utc_now()))
@@ -429,7 +460,9 @@ def _get_runtime_settings():
             defaults["bt_source"] = raw["bt_source"]
         if "bt_days" in raw:
             defaults["bt_days"] = int(float(raw["bt_days"]))
-        if raw.get("bt_tier") in BT_TIERS:
+        if raw.get("bt_tier") == "top5":
+            defaults["bt_tier"] = "lb50"
+        elif raw.get("bt_tier") in BT_TIERS:
             defaults["bt_tier"] = raw["bt_tier"]
         if "bt_wf_mode" in raw:
             defaults["bt_wf_mode"] = raw["bt_wf_mode"] == "1"
@@ -542,11 +575,20 @@ def save_strategies_config(cfg):
 
 
 def _safe_edit(query, text, parse_mode=None, reply_markup=None):
+    msg = getattr(query, "message", None)
+    if msg is not None and (getattr(msg, "photo", None) or getattr(msg, "document", None) or getattr(msg, "video", None)):
+        bot.send_message(chat_id=msg.chat_id, text=text, parse_mode=parse_mode, reply_markup=reply_markup)
+        return
     try:
         query.edit_message_text(text=text, parse_mode=parse_mode, reply_markup=reply_markup)
     except Exception as e:
-        if "not modified" not in str(e).lower():
-            raise
+        low = str(e).lower()
+        if "not modified" in low:
+            return
+        if "no text in the message" in low and msg is not None:
+            bot.send_message(chat_id=msg.chat_id, text=text, parse_mode=parse_mode, reply_markup=reply_markup)
+            return
+        raise
 
 
 def get_utc_now():
@@ -974,7 +1016,7 @@ def journal_deposit_keyboard() -> InlineKeyboardMarkup:
 
 
 
-def journal_ramp_keyboard(cur_bal: float = 0.0, has_active: bool = False, plans: list | None = None) -> InlineKeyboardMarkup:
+def journal_ramp_keyboard(cur_bal: float = 0.0, has_active: bool = False, plans: list | None = None, cur_pref: str = "USD") -> InlineKeyboardMarkup:
     rows = []
     p_list = plans if plans is not None else []
     for pl in p_list:
@@ -988,16 +1030,15 @@ def journal_ramp_keyboard(cur_bal: float = 0.0, has_active: bool = False, plans:
             InlineKeyboardButton(f"📋 #{sid} ({sb}→{tb} {pcur}, {done_cnt}/{tot_d}д)", callback_data=f"jrn|ramp_show|{sid}"),
             InlineKeyboardButton(f"🗑 #{sid}", callback_data=f"jrn|ramp_del|{sid}"),
         ])
+    _cp = "UAH" if str(cur_pref or "USD").upper() == "UAH" else "USD"
+    rows.append([
+        InlineKeyboardButton(("• 💵 USD •" if _cp == "USD" else "💵 USD"), callback_data="jrn|ramp_set_cur|USD"),
+        InlineKeyboardButton(("• ₴ UAH •" if _cp == "UAH" else "₴ UAH"), callback_data="jrn|ramp_set_cur|UAH"),
+    ])
     if p_list or has_active:
         rows.append([
             InlineKeyboardButton("📊 Статистика розгону", callback_data="jrn|ramp_stats"),
-            InlineKeyboardButton("➕ Новий (USD)", callback_data="jrn|ramp_cur|USD"),
-            InlineKeyboardButton("➕ Новий (UAH)", callback_data="jrn|ramp_cur|UAH"),
-        ])
-    else:
-        rows.append([
-            InlineKeyboardButton("💵 Валюта: USD", callback_data="jrn|ramp_cur|USD"),
-            InlineKeyboardButton("₴ Валюта: UAH", callback_data="jrn|ramp_cur|UAH"),
+            InlineKeyboardButton(f"➕ Новий ({_cp})", callback_data=f"jrn|ramp_cur|{_cp}"),
         ])
     rows.append([
         InlineKeyboardButton("⚔️ Бот vs Я", callback_data="jrn|bvm"),
@@ -1350,7 +1391,7 @@ def analyze_single_pair(chat_id, pair_name, ticker_finnhub, auto_mode=False, sta
         sr_bonus = 0.5 if (rt["sr_filter"] and sr_plan and sr_plan.get("readiness") == "GO") else 0.0
         raw_cands = generate_candidates(pair_name, frames, now, dict(strategies_status), pair_enabled=database.get_pair_strategy_status)
         eligible = _filter_unmuted(raw_cands)
-        cands = resolve_confluence(eligible, conflict_mode=rt["conflict_mode"], threshold=rt["confluence_threshold"], expiry_mode=rt["expiry_mode"], sr_bonus=sr_bonus)[0] if (rt["conflict_mode"] != "IND" or rt["expiry_mode"] != "FIX") else eligible
+        cands = resolve_confluence(eligible, conflict_mode=rt["conflict_mode"], threshold=rt["confluence_threshold"], expiry_mode=rt["expiry_mode"], strategy_weights=_get_pair_confluence_weights(pair_name), sr_bonus=sr_bonus)[0] if (rt["conflict_mode"] != "IND" or rt["expiry_mode"] != "FIX") else eligible
         if not cands and sr_plan and rt["early_sr"]:
             cands = _filter_unmuted(generate_early_sr_candidates(pair_name, frames, now, dict(strategies_status), sr_plan, pair_enabled=database.get_pair_strategy_status))
         for cand in cands:
@@ -1399,7 +1440,7 @@ def analyze_single_pair_report(chat_id, pair_name, ticker_finnhub):
         sr_bonus = 0.5 if (rt["sr_filter"] and sr_plan and sr_plan.get("readiness") == "GO") else 0.0
         raw_cands = generate_candidates(pair_name, frames, now, dict(strategies_status), pair_enabled=database.get_pair_strategy_status)
         eligible = _filter_unmuted(raw_cands)
-        cands, conf_reason = resolve_confluence(eligible, conflict_mode=rt["conflict_mode"], threshold=rt["confluence_threshold"], expiry_mode=rt["expiry_mode"], sr_bonus=sr_bonus)
+        cands, conf_reason = resolve_confluence(eligible, conflict_mode=rt["conflict_mode"], threshold=rt["confluence_threshold"], expiry_mode=rt["expiry_mode"], strategy_weights=_get_pair_confluence_weights(pair_name), sr_bonus=sr_bonus)
         if not cands and sr_plan and rt["early_sr"]:
             early = _filter_unmuted(generate_early_sr_candidates(pair_name, frames, now, dict(strategies_status), sr_plan, pair_enabled=database.get_pair_strategy_status))
             if early:
@@ -1668,7 +1709,7 @@ def lab_settings_keyboard(rt=None):
         ],
         [
             InlineKeyboardButton((f"• {BT_TIER_SHORT[t]} •" if tier == t else BT_TIER_SHORT[t]), callback_data=f"set_bt_tier|{t}")
-            for t in ("oos57", "top5")
+            for t in ("oos57",)
         ],
         [
             InlineKeyboardButton(("✅ WF + Експ≤4г" if wf_on else "❌ WF + Експ≤4г"), callback_data="tgl_bt_wf"),
@@ -2505,13 +2546,33 @@ def _full_backtest_worker(chat_id, status_msg_id, rt, include_cp=False, raw_mode
                 database.upsert_backtest_results(bt_db_rows, replace_all=True)
         except Exception as _bt_e:
             logger.warning(f"Не вдалося зберегти bt_db_rows: {_bt_e}")
+        bt_hs, bt_cw = [], {}
+        _approved_keys = {(str(p), str(k)) for p, k in (approved_list or [])}
+        for _row in (result.get("bt_db_rows") or []):
+            _pk = (str(_row.get("pair") or ""), str(_row.get("strategy") or ""))
+            if _pk not in _approved_keys:
+                continue
+            _key_s = f"{_pk[0]}|{_pk[1]}"
+            if int(_row.get("max_loss_streak") or 0) > 7:
+                bt_hs.append(_key_s)
+            _w, _t = float(_row.get("wins") or 0), float(_row.get("total") or 0)
+            _sf = (_w + 25.0) / (_t + 50.0)
+            _ow, _ot = float(_row.get("oos_wins") or 0), float(_row.get("oos_total") or 0)
+            _eff = (0.60 * _sf + 0.40 * ((_ow + 12.5) / (_ot + 25.0))) if _ot >= 15 else _sf
+            bt_cw[_key_s] = round(max(0.95, min(1.48, 0.95 + (_eff - 0.50) * 6.0)), 2)
         database.set_bot_setting("approved_segments", json.dumps({
             "items": approved_list,
             "created": result["created"],
             "best_expiry": result.get("best_expiry", {}),
             "best_exp_min": result.get("best_exp_min", {}),
             "bt_tier": rt.get("bt_tier", "v24"),
+            "high_streak_combos": bt_hs,
+            "confluence_weights": bt_cw,
         }, ensure_ascii=False))
+        global _HS_COMBOS_CACHE, _CONF_WEIGHTS_CACHE
+        with _CFG_LOCK:
+            _HS_COMBOS_CACHE = set(bt_hs)
+            _CONF_WEIGHTS_CACHE = dict(bt_cw)
         auto_note = ""
         approved_set = {(str(p), str(k)) for p, k in (approved_list or [])}
         on_cnt, off_cnt = 0, 0
@@ -2686,8 +2747,23 @@ def handle_callback(update, context):
                 f"🚀 <b>Паралельні плани розгону</b> (активних: <b>{len(plans)}</b> · валюта за замовч.: <b>{html.escape(cur_pref)}</b>)\n"
                 "Можна вести 2+ розгони одночасно в USD або UAH, з окремою статистикою та видаленням кожного.",
                 parse_mode="HTML",
-                reply_markup=journal_ramp_keyboard(info["current_balance"], has_active=bool(plans), plans=plans),
+                reply_markup=journal_ramp_keyboard(info["current_balance"], has_active=bool(plans), plans=plans, cur_pref=cur_pref),
             )
+        elif j_act == "ramp_set_cur" and len(parts) >= 3:
+            cur_sel = "UAH" if parts[2].upper() == "UAH" else "USD"
+            database.set_bot_setting(f"ramp_cur_{chat_id}", cur_sel)
+            plans = database.get_ramp_plans(chat_id)
+            _safe_edit(
+                query,
+                f"🚀 <b>Паралельні плани розгону</b> (активних: <b>{len(plans)}</b> · валюта за замовч.: <b>{html.escape(cur_sel)}</b>)\n"
+                "Можна вести 2+ розгони одночасно в USD або UAH, з окремою статистикою та видаленням кожного.",
+                parse_mode="HTML",
+                reply_markup=journal_ramp_keyboard(info["current_balance"], has_active=bool(plans), plans=plans, cur_pref=cur_sel),
+            )
+        elif j_act == "heatmap":
+            _send_discipline_heatmap(chat_id)
+        elif j_act == "bvm":
+            _send_bvm_stats(chat_id)
         elif j_act == "ramp_cur" and len(parts) >= 3:
             cur_sel = "UAH" if parts[2].upper() == "UAH" else "USD"
             database.set_bot_setting(f"ramp_cur_{chat_id}", cur_sel)
@@ -2715,15 +2791,20 @@ def handle_callback(update, context):
                 bot.send_message(chat_id=chat_id, text="⚠️ Активного плану ще немає. Оберіть шаблон або створіть свій.", reply_markup=journal_ramp_keyboard(info["current_balance"], plans=[]))
             else:
                 _send_ramp_plan_obj(chat_id, active_p, currency=active_p.get("currency") or info["currency"])
+        elif j_act == "ramp_stats":
+            sid = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else None
+            _send_ramp_cycle_stats(chat_id, slot_id=sid)
         elif j_act == "ramp_done" and len(parts) >= 3:
             plans = database.get_ramp_plans(chat_id)
             d_num = int(parts[2])
             sid = int(parts[3]) if len(parts) >= 4 else (int(plans[0].get("slot_id") or 1) if plans else 1)
-            active_p = next((p for p in plans if int(p.get("slot_id") or 1) == sid), None)
+            active_p = next((p for p in plans if int(p.get("slot_id") or 1) == sid), plans[0] if plans else None)
             if active_p:
                 active_p["done_days"] = sorted({int(x) for x in (active_p.get("done_days") or [])} | {d_num})
                 database.save_ramp_plans(chat_id, plans)
                 _send_ramp_plan_obj(chat_id, active_p, currency=active_p.get("currency") or info["currency"])
+            else:
+                bot.send_message(chat_id=chat_id, text="⚠️ Цей план розгону вже не знайдено.", reply_markup=journal_ramp_keyboard(info["current_balance"], plans=plans))
         elif j_act == "ramp_undo" and len(parts) >= 3:
             plans = database.get_ramp_plans(chat_id)
             d_num = int(parts[2])
@@ -2743,7 +2824,7 @@ def handle_callback(update, context):
             )
         elif j_act == "ramp_p" and len(parts) >= 5:
             try:
-                _send_ramp_plan(chat_id, float(parts[2]), float(parts[3]), int(float(parts[4])), currency=info["currency"])
+                _send_ramp_plan(chat_id, float(parts[2]), float(parts[3]), int(float(parts[4])), currency=database.get_bot_setting(f"ramp_cur_{chat_id}") or info["currency"] or "USD")
             except Exception as e:
                 bot.send_message(chat_id=chat_id, text=f"⚠️ Помилка: {html.escape(str(e)[:140])}")
         elif j_act == "export_csv":
@@ -3278,7 +3359,7 @@ def _apply_v26_live_whitelist():
     """Одноразово застосовує готовий список V26 (89 схвалених + граничні кандидати),
     вимикає й приховує решту стратегій та вмикає approved_only=1."""
     try:
-        if database.get_bot_setting("live_v26_3_applied") == "1":
+        if database.get_bot_setting("live_v26_4_applied") == "1":
             return
         wl_path = Path(__file__).resolve().parent / "live_v26_whitelist.json"
         if not wl_path.exists():
@@ -3303,15 +3384,19 @@ def _apply_v26_live_whitelist():
             "created": wl.get("created", ""),
             "best_expiry": {},
             "best_exp_min": wl.get("best_exp_min", {}),
-            "bt_tier": "v26_3_live",
+            "bt_tier": "v26_4_live",
             "high_streak_combos": wl.get("high_streak_combos", []),
+            "confluence_weights": wl.get("confluence_weights", {}),
         }, ensure_ascii=False))
         database.set_bot_setting("approved_only", "1")
-        database.set_bot_setting("live_v26_3_applied", "1")
+        database.set_bot_setting("live_v26_4_applied", "1")
         global _HS_COMBOS_CACHE
         with _CFG_LOCK:
             _HS_COMBOS_CACHE = {str(x) for x in (wl.get("high_streak_combos") or [])}
-        logger.info("V26.3 live whitelist applied: %d combos, %d active, %d hidden, %d high-streak cooldown", len(wl_set), len(active_set), len(deleted_list), len(wl.get("high_streak_combos") or []))
+        global _CONF_WEIGHTS_CACHE
+        with _CFG_LOCK:
+            _CONF_WEIGHTS_CACHE = {str(k): float(v) for k, v in (wl.get("confluence_weights") or {}).items()}
+        logger.info("V26.4 live whitelist applied: %d combos, %d active, %d hidden, %d high-streak cooldown", len(wl_set), len(active_set), len(deleted_list), len(wl.get("high_streak_combos") or []))
     except Exception as e:
         logger.warning("Не вдалося застосувати live_v26_whitelist.json: %s", e)
 
@@ -3510,15 +3595,19 @@ def _send_patterns_scan(chat_id):
     threading.Thread(target=_w, daemon=True).start()
 
 
-def _send_ramp_cycle_stats(chat_id):
+def _send_ramp_cycle_stats(chat_id, slot_id=None):
     try:
-        plan = database.get_ramp_plan(chat_id)
+        plans = database.get_ramp_plans(chat_id)
+        if slot_id is not None and plans:
+            plan = next((p for p in plans if int(p.get("slot_id") or 1) == int(slot_id)), plans[0])
+        else:
+            plan = plans[0] if plans else database.get_ramp_plan(chat_id)
         if not isinstance(plan, dict) or not plan.get("rows"):
             bot.send_message(chat_id=chat_id, text="⚠️ Активного плану розгону ще немає. Створіть його в меню «🚀 План розгону».")
             return
         trades = database.get_journal_trades(chat_id)
         stats = journal_manager.compute_ramp_cycle_stats(trades, plan)
-        cur = str((database.get_journal_settings(chat_id)).get("currency") or "")
+        cur = str(plan.get("currency") or (database.get_journal_settings(chat_id)).get("currency") or "")
         bot.send_message(chat_id=chat_id, text=journal_manager.format_ramp_cycle_report(stats, plan, currency=cur), parse_mode="HTML")
     except Exception as e:
         bot.send_message(chat_id=chat_id, text=f"⚠️ Помилка статистики розгону: {html.escape(str(e)[:140])}", parse_mode="HTML")

@@ -6,7 +6,7 @@
 - сітка фіксованих експірацій по ТФ, обмежена зверху MAX_EXP_MIN = 240 хв (4 год);
 - мульти-ТФ тест графічних фігур CP_* (5m / 15m / 30m / 60m);
 - MTF-контекст (тренд vs флет на 60m за ADX>=22, строго каузально);
-- 5 режимів відбору (v24 / med / lb50 / oos57 / top5).
+- 5 режимів відбору (v24 / med / lb50 / oos57).
 
 Модуль не працює з БД і Telegram: бот запускає його окремим процесом
 (python pipeline_backtest.py job.json result.json), щоб важкий розрахунок не гальмував живі сигнали.
@@ -57,7 +57,7 @@ SPLIT_FRAC = 8.0 / 12.0  # 8 міс train -> 4 міс сліпий OOS для 36
 MAX_EXP_MIN = 240  # верхня межа експірації: 4 години
 EMBARGO_MIN = 240  # ембарго >= макс. експірації, щоб угоди train не перекривали OOS
 EXP_GRID_BY_TF = {
-    1: (1, 3, 5),
+    1: (3, 5, 10, 15),
     3: (3, 6, 9),
     5: (5, 10, 15),
     15: (15, 30, 45, 60),
@@ -68,13 +68,12 @@ MTF_CP_TIMEFRAMES = (("1m", 1), ("3m", 3), ("5m", 5), ("15m", 15), ("30m", 30), 
 MTF_CP_FAST_TFS = {"1m", "3m"}
 MTF_CP_FAST_BASES = {"CP_CH_FLAT", "CP_CH_TREND", "CP_RECT_BRK"}
 HTF_TREND_ADX = 22.0
-BT_TIERS = ("v24", "med", "lb50", "oos57", "top5")
+BT_TIERS = ("v24", "med", "lb50", "oos57")
 BT_TIER_LABELS = {
     "v24": "WR≥50% (V24)",
     "med": "WR≥55% + стаб.",
     "lb50": "WilsonLB≥50%",
     "oos57": "OOS WR≥57%",
-    "top5": "TOP-5 / пара",
 }
 SELECT_MIN_A = 20
 SELECT_EDGE_A = 0.06
@@ -769,7 +768,7 @@ def select_segments(trades: list[dict], payout: float, wf_mode: bool = True, bt_
     підбір кращої експірації (<=240 хв) на TRAIN + чесна перевірка на сліпому OOS +
     контекст старшого ТФ (TREND vs FLAT) + гнучкий режим відбору (bt_tier).
     """
-    tier = bt_tier if bt_tier in BT_TIERS else "v24"
+    tier = "lb50" if bt_tier == "top5" else (bt_tier if bt_tier in BT_TIERS else "v24")
     empty = {
         "rows": [], "pair_rows": [], "strategy_rows": [], "approved": [], "approved_candidates": [],
         "approved_strats": [], "pruned_pairs": [], "dis_wr": 0, "dis_streak": 0, "dis_small": 0,
@@ -914,29 +913,7 @@ def select_segments(trades: list[dict], payout: float, wf_mode: bool = True, bt_
 
     # Застосування вибраного режиму відбору (bt_tier). Усі критерії — на sel_* (train у WF-режимі) → відбір сліпий до OOS.
     dis_wr = dis_streak = dis_small = 0
-    if tier == "top5":
-        by_pair_eligible: dict[str, list[dict]] = {}
-        for r in pair_rows:
-            if r["sel_total"] < MIN_SEG_TRADES:
-                r["reason"] = f"<{MIN_SEG_TRADES} угод"
-                dis_small += 1
-            elif r["sel_wr"] < MIN_WR * 100:
-                r["reason"] = "WR<50%"
-                dis_wr += 1
-            elif r["sel_max_loss_streak"] > MAX_LOSS_STREAK:
-                r["reason"] = f"стрік>{MAX_LOSS_STREAK}"
-                dis_streak += 1
-            else:
-                by_pair_eligible.setdefault(r["pair"], []).append(r)
-        for p_name, lst in by_pair_eligible.items():
-            lst.sort(key=lambda x: (-x["sel_lb95"], -x["sel_wr"], -x["sel_total"]))
-            for idx, r in enumerate(lst):
-                if idx < 5:
-                    r["approved"] = True
-                    r["reason"] = "TOP-5"
-                else:
-                    r["reason"] = "поза TOP-5"
-    else:
+    if True:
         for r in pair_rows:
             if r["sel_total"] < MIN_SEG_TRADES:
                 r["reason"] = f"<{MIN_SEG_TRADES} угод"
