@@ -58,8 +58,8 @@ MAX_EXP_MIN = 240  # верхня межа експірації: 4 години
 EMBARGO_MIN = 240  # ембарго >= макс. експірації, щоб угоди train не перекривали OOS
 EXP_GRID_BY_TF = {
     1: (3, 5, 10, 15),
-    3: (3, 6, 9),
-    5: (5, 10, 15),
+    3: (3, 6, 9, 12, 15, 20),
+    5: (5, 10, 15, 20, 25, 30),
     15: (15, 30, 45, 60),
     30: (30, 60, 120),
     60: (60, 120, 240),
@@ -639,15 +639,23 @@ def simulate_raw(datasets: list[PairData], cfg: dict, progress=None, wf_exp_grid
                         ex_i = data.minute_index(t + e * 60)
                         if ex_i >= 0:
                             exp_map[e] = data.outcome(cand["signal"], entry_p, data.price(ex_i, delay))
+                dyn_exp = min(int(calculate_dynamic_expiration([cand], "DYN")), MAX_EXP_MIN)
+                if dyn_exp == base_exp:
+                    win_dyn = win_main
+                elif dyn_exp in exp_map:
+                    win_dyn = exp_map[dyn_exp]
+                else:
+                    dyn_idx = data.minute_index(t + dyn_exp * 60)
+                    win_dyn = data.outcome(cand["signal"], entry_p, data.price(dyn_idx, delay)) if dyn_idx >= 0 else win_main
                 next_free[key] = t + base_exp * 60
                 trades.append({
                     "t": t, "pair": data.pair, "strategy": key, "tf": cand["tf"],
-                    "signal": cand["signal"], "exp": base_exp,
+                    "signal": cand["signal"], "exp": base_exp, "dyn_exp": dyn_exp,
                     "htf_regime": htf_reg,
                     "exp_map": exp_map,
                     "win": win_main,
                     "win_ideal": _outcome(cand["signal"], data.price(minute_idx, 0), data.price(exit_idx, 0)),
-                    "win_dyn": win_main,
+                    "win_dyn": win_dyn,
                     "win_fix": win_main,
                 })
 

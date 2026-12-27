@@ -156,5 +156,11 @@
   "STOCH_ZSCORE_ALMA_5M": false,
   "STOCH_ZSCORE_ALMA_15M": false,
   "FIB_GOLDEN_PB_5M": false,
-  "FIB_GOLDEN_PB_15M": false
+  "FIB_GOLDEN_PB_15M": false,
+  "ASIAN_RANGE_5M": false,
+  "ROUND_LVL_5M": false,
+  "PDH_PDL_SWEEP_5M": false,
+  "LONDON_FIX_5M": false,
+  "POST_NEWS_SPIKE_5M": false,
+  "ADR_STRETCH_5M": false
 }

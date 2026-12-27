@@ -151,6 +151,8 @@ def init_db():
             cursor.execute("ALTER TABLE signals ADD COLUMN IF NOT EXISTS strategy VARCHAR(50);")
             cursor.execute("ALTER TABLE signals ADD COLUMN IF NOT EXISTS ai_review TEXT;")
             cursor.execute("ALTER TABLE signals ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP;")
+            cursor.execute("ALTER TABLE signals ADD COLUMN IF NOT EXISTS preset_name VARCHAR(32);")
+            cursor.execute("ALTER TABLE signals ADD COLUMN IF NOT EXISTS exp_mode VARCHAR(16);")
             cursor.execute("ALTER TABLE signals ALTER COLUMN pips TYPE DOUBLE PRECISION USING pips::double precision;")
             cursor.execute("CREATE TABLE IF NOT EXISTS pair_strategy_settings (pair_name VARCHAR(50), strategy_key VARCHAR(50), is_active BOOLEAN DEFAULT TRUE, PRIMARY KEY (pair_name, strategy_key));")
             cursor.execute("""
@@ -361,15 +363,16 @@ def save_signal(
                 INSERT INTO signals (
                     chat_id, message_id, ticker, signal_type, entry_price, primary_tf,
                     score, expiration_mins, timestamp_str, message_text, rsi, adx, bb_width,
-                    session_code, hour, divergence, dist_pivot, volatility_ratio, wick_ratio, ema_dist, strategy, status, expires_at, confidence
+                    session_code, hour, divergence, dist_pivot, volatility_ratio, wick_ratio, ema_dist, strategy, status, expires_at, confidence, preset_name, exp_mode
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id;
                 """,
                 (
                     chat_id, message_id, ticker, signal_type, entry_price, primary_tf,
                     score, expiration_mins, timestamp_str, message_text, rsi, adx, bb_width,
-                    session_code, hour, divergence, dist_pivot, volatility_ratio, wick_ratio, ema_dist, strategy, status, expires_at, kwargs.get("confidence")
+                    session_code, hour, divergence, dist_pivot, volatility_ratio, wick_ratio, ema_dist, strategy, status, expires_at,
+                    kwargs.get("confidence"), kwargs.get("preset_name"), kwargs.get("exp_mode")
                 ),
             )
             signal_id = cursor.fetchone()[0]
@@ -674,6 +677,71 @@ def set_pair_bulk_strategy_status(pair_name: str, strategy_keys: list[str], is_a
     finally:
         if conn is not None:
             conn.close()
+
+
+def apply_pair_strategy_statuses(rows: list[tuple[str, str, bool]]) -> bool:
+    """Записує всі статуси пара×стратегія однією транзакцією. False — нічого не записано."""
+    if not rows:
+        return True
+    conn = None
+    try:
+        conn = get_connection()
+        with conn.cursor() as cursor:
+            cursor.executemany("INSERT INTO pair_strategy_settings (pair_name, strategy_key, is_active) VALUES (%s, %s, %s) ON CONFLICT (pair_name, strategy_key) DO UPDATE SET is_active = EXCLUDED.is_active;", rows)
+        conn.commit()
+        with _STATUS_LOCK:
+            for pair_name, key, active in rows:
+                _STATUS_CACHE[(pair_name, key)] = bool(active)
+        return True
+    except Exception as e:
+        logger.warning(f"⚠️ Не вдалося записати статуси стратегій: {e}")
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def migrate_auto_disable_threshold(threshold: float, approved_pairs: set[tuple[str, str]] | None = None) -> list[tuple[str, str, str]] | None:
+    """Атомарно в одній транзакції знімає авто-вимкнення з WR >= threshold та вмикає відповідні pair_strategy_settings."""
+    conn = None
+    try:
+        conn = get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM strategy_auto_status WHERE is_auto_disabled = TRUE AND manual_override = FALSE AND win_rate >= %s "
+                "RETURNING scope_type, pair_name, strategy_key;",
+                (float(threshold) - 1e-9,),
+            )
+            lifted = [(str(r[0]), str(r[1]), str(r[2])) for r in cursor.fetchall()]
+            pair_rows = [
+                (pair, key, True)
+                for scope, pair, key in lifted
+                if scope == "PAIR" and (not approved_pairs or (pair, key) in approved_pairs)
+            ]
+            if pair_rows:
+                cursor.executemany(
+                    "INSERT INTO pair_strategy_settings (pair_name, strategy_key, is_active) VALUES (%s, %s, %s) "
+                    "ON CONFLICT (pair_name, strategy_key) DO UPDATE SET is_active = EXCLUDED.is_active;",
+                    pair_rows,
+                )
+        conn.commit()
+        if pair_rows:
+            with _STATUS_LOCK:
+                for pair, key, active in pair_rows:
+                    _STATUS_CACHE[(pair, key)] = bool(active)
+        return lifted
+    except Exception as e:
+        if conn is not None:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        logger.warning(f"⚠️ Не вдалося атомарно зняти старі авто-вимкнення: {e}")
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+
 
 
 def upsert_backtest_results(rows: list[dict], replace_all: bool = False):
@@ -1380,3 +1448,64 @@ def save_dual_deposit(user_id: int, currency: str, amount: float) -> dict[str, f
     if cur == "USD":
         save_journal_settings(user_id, deposit_start=deps["USD"])
     return deps
+
+
+def get_preset_stats(chat_id=None) -> dict:
+    """Статистика закритих сигналів за профілями (conservative/balanced/active/custom) та FIX vs DYN."""
+    out = {"presets": {}, "exp_modes": {}}
+    conn = None
+    try:
+        conn = get_connection()
+        with conn.cursor() as cursor:
+            if chat_id is not None:
+                cursor.execute(
+                    """
+                    SELECT COALESCE(NULLIF(preset_name, ''), 'legacy'),
+                           COALESCE(NULLIF(exp_mode, ''), 'UNKNOWN'),
+                           result,
+                           COALESCE(pips, 0)
+                    FROM signals
+                    WHERE chat_id = %s AND status = 'CLOSED' AND result IN ('WIN', 'LOSS', 'NEUTRAL')
+                    ORDER BY created_at ASC, id ASC
+                    """,
+                    (chat_id,),
+                )
+            else:
+                cursor.execute(
+                    """
+                    SELECT COALESCE(NULLIF(preset_name, ''), 'legacy'),
+                           COALESCE(NULLIF(exp_mode, ''), 'UNKNOWN'),
+                           result,
+                           COALESCE(pips, 0)
+                    FROM signals
+                    WHERE status = 'CLOSED' AND result IN ('WIN', 'LOSS', 'NEUTRAL')
+                    ORDER BY created_at ASC, id ASC
+                    """
+                )
+            rows = cursor.fetchall()
+
+        def _upd(bucket: dict, key: str, res: str, pips_val: float):
+            b = bucket.setdefault(key, {"wins": 0, "losses": 0, "neutral": 0, "micro_loss": 0, "cur_ls": 0, "max_ls": 0})
+            if res == "WIN":
+                b["wins"] += 1
+                b["cur_ls"] = 0
+            elif res == "LOSS":
+                b["losses"] += 1
+                b["cur_ls"] += 1
+                if b["cur_ls"] > b["max_ls"]:
+                    b["max_ls"] = b["cur_ls"]
+                if abs(float(pips_val or 0.0)) <= 2.0:
+                    b["micro_loss"] += 1
+            else:
+                b["neutral"] += 1
+
+        for pname, emode, res, pips_val in rows:
+            _upd(out["presets"], str(pname), str(res), float(pips_val or 0.0))
+            _upd(out["exp_modes"], str(emode), str(res), float(pips_val or 0.0))
+        return out
+    except Exception as e:
+        logger.error(f"⚠️ Помилка get_preset_stats: {e}")
+        return out
+    finally:
+        if conn is not None:
+            conn.close()

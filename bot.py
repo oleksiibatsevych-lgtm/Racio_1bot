@@ -109,6 +109,7 @@ from telegram_views import (
     strategy_ranks_text,
     strategy_stat_text,
     time_stats_text,
+    preset_stats_text,
     wr_line,
 )
 from trading_sessions import SUPPORTED_TIMEZONES, next_daily_report, period_start, session_allowed, session_name, utc_datetime
@@ -163,9 +164,10 @@ def _approved_info() -> dict:
             "items": {(str(p), str(k)) for p, k in data.get("items", [])},
             "created": str(data.get("created") or ""),
             "best_expiry": dict(data.get("best_expiry") or {}),
+            "best_exp_min": dict(data.get("best_exp_min") or {}),
         }
     except Exception:
-        return {"items": set(), "created": "", "best_expiry": {}}
+        return {"items": set(), "created": "", "best_expiry": {}, "best_exp_min": {}}
 
 
 def _is_pair_cooled_down(pair_name: str):
@@ -401,9 +403,21 @@ def _record_pair_outcome(pair_name: str, result: str, chat_id=None):
 
 
 SETTINGS_PRESETS = {
-    "conservative": {"label": "🛡 Консерв.", "min_confidence": 68, "sr_require_near": True, "conflict_mode": "CONC", "confluence_threshold": 2.5},
-    "balanced": {"label": "⚖️ Збаланс.", "min_confidence": 62, "sr_require_near": False, "conflict_mode": "CONC", "confluence_threshold": 2.0},
-    "active": {"label": "⚡ Активний", "min_confidence": 56, "sr_require_near": False, "conflict_mode": "CONC", "confluence_threshold": 1.5},
+    "conservative": {
+        "label": "🛡 Консерв.",
+        "min_confidence": 68, "sr_require_near": True, "conflict_mode": "CONC", "confluence_threshold": 2.5,
+        "early_sr": False, "meta_ml": True, "approved_only": True, "news_filter": True, "bt_tier": "lb50",
+    },
+    "balanced": {
+        "label": "⚖️ Збаланс.",
+        "min_confidence": 62, "sr_require_near": False, "conflict_mode": "CONC", "confluence_threshold": 2.0,
+        "early_sr": True, "meta_ml": True, "approved_only": True, "news_filter": True, "bt_tier": "v24",
+    },
+    "active": {
+        "label": "⚡ Активний",
+        "min_confidence": 56, "sr_require_near": False, "conflict_mode": "CONC", "confluence_threshold": 1.5,
+        "early_sr": True, "meta_ml": False, "approved_only": False, "news_filter": True, "bt_tier": "v24",
+    },
 }
 
 
@@ -414,6 +428,11 @@ def _detect_preset(rt: dict) -> str | None:
             and bool(rt.get("sr_require_near", False)) == p["sr_require_near"]
             and str(rt.get("conflict_mode", "")) == p["conflict_mode"]
             and abs(float(rt.get("confluence_threshold", 0.0)) - p["confluence_threshold"]) < 0.05
+            and bool(rt.get("early_sr", True)) == p["early_sr"]
+            and bool(rt.get("meta_ml", True)) == p["meta_ml"]
+            and bool(rt.get("approved_only", False)) == p["approved_only"]
+            and bool(rt.get("news_filter", True)) == p["news_filter"]
+            and str(rt.get("bt_tier", "v24")) == p["bt_tier"]
         ):
             return pk
     return None
@@ -572,6 +591,43 @@ def save_strategies_config(cfg):
         tmp = STRATEGIES_CONFIG_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, STRATEGIES_CONFIG_FILE)
+        _persist_strategies_status(cfg)
+
+
+def _persist_strategies_status(cfg):
+    """Копія галочок у БД: файл конфігурації губиться при передеплої."""
+    database.set_bot_setting("strategies_status", json.dumps({k: bool(v) for k, v in cfg.items()}))
+
+
+def _restore_strategies_status():
+    try:
+        saved = json.loads(database.get_bot_setting("strategies_status") or "{}")
+        strategies_status.update({k: v for k, v in saved.items() if k in strategies_status and isinstance(v, bool)})
+    except Exception:
+        logger.warning("Не вдалося відновити галочки стратегій із БД", exc_info=True)
+
+
+def _migrate_auto_disable_48():
+    """Одноразово (атомарно): ставить поріг 48% і повертає вимкнене за старим, суворішим порогом."""
+    if database.get_bot_setting("auto_disable_48_applied") == "1":
+        return
+    approved = _approved_info()["items"]
+    approved_keys = {k for _p, k in approved}
+    lifted = database.migrate_auto_disable_threshold(AUTO_DISABLE_WR_THRESHOLD, approved_pairs=approved or None)
+    if lifted is None:
+        return  # транзакцію відкочено — повторимо при наступному запуску
+    changed = False
+    with _CFG_LOCK:
+        for scope, _pair, key in lifted:
+            if scope == "GLOBAL" and key in strategies_status and (not approved or key in approved_keys):
+                strategies_status[key] = True
+                changed = True
+        cfg_snap = dict(strategies_status) if changed else None
+    if cfg_snap is not None:
+        save_strategies_config(cfg_snap)
+    database.set_bot_setting("wr_threshold", f"{AUTO_DISABLE_WR_THRESHOLD:.2f}")
+    database.set_bot_setting("auto_disable_48_applied", "1")
+    logger.info("Авто-вимкнення 48%%: знято %d старих блокувань", len(lifted))
 
 
 def _safe_edit(query, text, parse_mode=None, reply_markup=None):
@@ -913,6 +969,40 @@ def _apply_live_auto_disable(sig):
         logger.debug("ignored exception", exc_info=True)
 
 
+
+_ADR10_CACHE: dict[str, tuple[float, float]] = {}
+_ADR10_TTL_SEC = 6 * 3600
+
+
+def _get_daily_adr10(yahoo_ticker: str) -> float | None:
+    """Кешований 10-денний середній денний діапазон (ADR10) по завершених днях (без неділь і поточного дня)."""
+    now_ts = time.time()
+    with _DATA_LOCK:
+        cached = _ADR10_CACHE.get(yahoo_ticker)
+        if cached and (now_ts - cached[0]) < _ADR10_TTL_SEC:
+            return cached[1]
+    try:
+        daily = fetch_yahoo_fallback(yahoo_ticker, interval="1d", range_period="1mo")
+        if daily is None or daily.empty or len(daily) < 6:
+            return None
+        d_utc = daily.index.tz_localize("UTC") if daily.index.tz is None else daily.index.tz_convert("UTC")
+        today_utc = pd.Timestamp.now(tz="UTC").normalize()
+        # Exclude today's incomplete bar and short Sunday bars
+        mask = (d_utc.normalize() < today_utc) & (d_utc.weekday < 5)
+        done = daily.loc[mask]
+        if len(done) < 5:
+            return None
+        rng = (done["high"].astype(float) - done["low"].astype(float)).tail(10)
+        val = float(rng.mean())
+        if val > 0:
+            with _DATA_LOCK:
+                _ADR10_CACHE[yahoo_ticker] = (now_ts, val)
+            return val
+    except Exception:
+        logger.debug("ADR10 fetch skipped for %s", yahoo_ticker, exc_info=True)
+    return None
+
+
 def fetch_5m(ticker, yahoo):
     history = fetch_finnhub_candles(ticker, count_candles=1500)
     if history.empty:
@@ -926,7 +1016,12 @@ def fetch_5m(ticker, yahoo):
     if minute is not None and not minute.empty:
         with _DATA_LOCK:
             _MERGED_1M_CACHE[ticker] = (time.time(), minute, data_end)
-        return _drop_unfinished(resample_candles(minute, "5min"), 5, data_end, get_utc_now())
+        _out_5m = _drop_unfinished(resample_candles(minute, "5min"), 5, data_end, get_utc_now())
+        if isinstance(_out_5m, pd.DataFrame) and not _out_5m.empty:
+            _adr10 = _get_daily_adr10(yahoo)
+            if _adr10:
+                _out_5m.attrs["adr10"] = _adr10
+        return _out_5m
     return pd.DataFrame()
 
 
@@ -1251,6 +1346,19 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
         ok, reason = segment_filter.check(ticker_finnhub, tf_label, cand["strategy"], get_utc_now().hour)
         if not ok:
             return False, reason
+        _app_meta = _approved_info()
+        _seg_key = f"{pair_name}|{cand['strategy']}"
+        _best_min = _app_meta.get("best_exp_min", {}).get(_seg_key)
+        best_exp_mode = _app_meta.get("best_expiry", {}).get(_seg_key)
+        if _best_min:
+            cand["suggested_exp"] = max(1, min(240, int(_best_min)))
+            cand["exp_mode"] = "FIX"
+        elif best_exp_mode == "FIX":
+            cand["suggested_exp"] = int(STRATEGIES_META.get(cand["strategy"], {}).get("exp") or get_strategy_expiration(cand))
+            cand["exp_mode"] = "FIX"
+        elif best_exp_mode == "DYN":
+            cand["suggested_exp"] = int(calculate_dynamic_expiration([cand], "DYN"))
+            cand["exp_mode"] = "DYN"
         ok, reason = signal_gate.try_reserve(cand, get_strategy_expiration(cand))
         if not ok:
             return False, reason
@@ -1305,21 +1413,10 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
                 if ml_prob is not None:
                     cand["ml_prob"] = round(ml_prob, 3)
 
-            _app_meta = _approved_info()
-            _seg_key = f"{pair_name}|{cand['strategy']}"
-            _best_min = _app_meta.get("best_exp_min", {}).get(_seg_key)
-            best_exp_mode = _app_meta.get("best_expiry", {}).get(_seg_key)
-            if _best_min:
-                cand["suggested_exp"] = max(1, min(240, int(_best_min)))
-                cand["exp_mode"] = "FIX"
-            elif best_exp_mode == "FIX":
-                cand["suggested_exp"] = int(STRATEGIES_META.get(cand["strategy"], {}).get("exp") or get_strategy_expiration(cand))
-                cand["exp_mode"] = "FIX"
-            elif best_exp_mode == "DYN":
-                cand["suggested_exp"] = int(calculate_dynamic_expiration([cand], "DYN"))
-                cand["exp_mode"] = "DYN"
             entry = float(live or cand["current_price"])
             expiration = get_strategy_expiration(cand)
+            _cur_preset = _detect_preset(rt) or "custom"
+            cand["preset_label"] = SETTINGS_PRESETS[_cur_preset]["label"] if _cur_preset in SETTINGS_PRESETS else "🔧 Ручний"
             text = signal_card(pair_name, cand, entry, now, tz_name=rt["timezone"])
             message = bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=signal_action_keyboard(cand["strategy"]))
             try:
@@ -1341,6 +1438,8 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
                 rsi=cand.get("rsi"), adx=cand.get("adx"), volatility_ratio=cand.get("vol_ratio"), divergence=cand.get("regime"),
                 hour=now.hour, strategy=cand["strategy"],
                 confidence=compute_signal_confidence(cand, payout=rt["payout"])[0],
+                preset_name=_cur_preset,
+                exp_mode=str(cand.get("exp_mode") or rt["expiry_mode"]),
             )
             if not sig_id:
                 bot.send_message(chat_id=chat_id, text="⚠️ Сигнал не збережено в БД.")
@@ -1559,7 +1658,7 @@ def stats_keyboard():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(title, callback_data="stats|" + period) for period, title in PERIODS.items()],
         [InlineKeyboardButton("📋 Матриця Пара×Страт", callback_data="stats_matrix"), InlineKeyboardButton("📊 Рейтинг (% WR)", callback_data="ranks|0")],
-        [InlineKeyboardButton("🕒 По годинах (UTC)", callback_data="stats_hours")],
+        [InlineKeyboardButton("🕒 По годинах (UTC)", callback_data="stats_hours"), InlineKeyboardButton("🎛 По режимах", callback_data="stats_presets")],
         [InlineKeyboardButton("🧹 Очистити статистику", callback_data="stats_clear_ask"), InlineKeyboardButton("🏠 Меню", callback_data="main_menu")],
     ])
 
@@ -1715,7 +1814,7 @@ def lab_settings_keyboard(rt=None):
             InlineKeyboardButton(("✅ WF + Експ≤4г" if wf_on else "❌ WF + Експ≤4г"), callback_data="tgl_bt_wf"),
             InlineKeyboardButton(("✅ Мульти-ТФ CP" if mtf_on else "❌ Мульти-ТФ CP"), callback_data="tgl_bt_mtf"),
         ],
-        [InlineKeyboardButton("▶️ Запустити бектест V25 (154 + MTF)", callback_data="fbt_run")],
+        [InlineKeyboardButton("▶️ Запустити бектест V28.1 (164 + MTF + DYN)", callback_data="fbt_run")],
         [InlineKeyboardButton("⬅️ Назад до налаштувань", callback_data="settings|main")],
     ])
 
@@ -1725,7 +1824,7 @@ def thresholds_keyboard(rt=None):
     auto_on = "✅ Авто-вимкнення: ON" if strategies_status.get("auto_disable_49", True) else "❌ Авто-вимкнення: OFF"
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(auto_on, callback_data="ftog|auto_disable_49")],
-        [InlineKeyboardButton((f"• Авто {v}% •" if cur == v else f"Авто {v}%"), callback_data=f"set_wr|{v}") for v in (45, 49, 52)],
+        [InlineKeyboardButton((f"• Авто {v}% •" if cur == v else f"Авто {v}%"), callback_data=f"set_wr|{v}") for v in (45, 48, 52)],
         [InlineKeyboardButton((f"• Авто {v}% •" if cur == v else f"Авто {v}%"), callback_data=f"set_wr|{v}") for v in (54, 55)],
         [InlineKeyboardButton((f"• Відсів {v}% •" if pcur == v else f"Відсів {v}%"), callback_data=f"set_prune|{v}") for v in (40, 45, 49, 52)],
         [InlineKeyboardButton("⬅️ Назад до налаштувань", callback_data="settings|main")],
@@ -2577,17 +2676,23 @@ def _full_backtest_worker(chat_id, status_msg_id, rt, include_cp=False, raw_mode
         approved_set = {(str(p), str(k)) for p, k in (approved_list or [])}
         on_cnt, off_cnt = 0, 0
         active_strats = set()
+        status_rows = []
         for p_name in PAIRS_MAP:
             for skey in STRATEGIES_META:
                 keep = (p_name, skey) in approved_set
-                database.set_pair_strategy_status(p_name, skey, keep)
+                status_rows.append((p_name, skey, keep))
                 if keep:
                     on_cnt += 1
                     active_strats.add(skey)
                 else:
                     off_cnt += 1
-        for skey in STRATEGIES_META:
-            strategies_status[skey] = skey in active_strats
+        if not database.apply_pair_strategy_statuses(status_rows):
+            bot.send_message(chat_id=chat_id, text="⚠️ Статуси пар не записались у БД. Запустіть бектест ще раз.")
+        with _CFG_LOCK:
+            for skey in STRATEGIES_META:
+                strategies_status[skey] = skey in active_strats
+            cfg_snap = dict(strategies_status)
+        save_strategies_config(cfg_snap)
         database.set_bot_setting("approved_only", "1")
         _tier_lbl = BT_TIER_SHORT.get(rt.get("bt_tier", "v24"), "WR≥50%")
         auto_note = (
@@ -2626,7 +2731,7 @@ def _run_full_backtest_async(chat_id, include_cp=False, raw_mode=True):
             return False
         _LAB_RUNNING = True
     try:
-        lbl = "🧪 Бектест усіх 154 стратегій (окремо, фікс. експ.) запущено…" if raw_mode else "🧪 Повний бектест запущено…"
+        lbl = f"🧪 Бектест усіх {len(STRATEGIES_META)} стратегій (окремо, фікс. експ.) запущено…" if raw_mode else "🧪 Повний бектест запущено…"
         message = bot.send_message(chat_id=chat_id, text=lbl)
         threading.Thread(target=_full_backtest_worker, args=(chat_id, message.message_id, _get_runtime_settings(), include_cp, raw_mode), daemon=True).start()
     except Exception:
@@ -2860,6 +2965,8 @@ def handle_callback(update, context):
     elif action == "stats_hours":
         rt = _get_runtime_settings()
         _safe_edit(query, time_stats_text(database.get_strategy_time_stats(), payout=rt["payout"], wr_threshold=rt["wr_threshold"]), parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ До статистики", callback_data="stats|all")]]))
+    elif action == "stats_presets":
+        _safe_edit(query, preset_stats_text(database.get_preset_stats(chat_id=chat_id)), parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ До статистики", callback_data="stats|all")]]))
     elif action == "stats_matrix":
         rt = _get_runtime_settings()
         text = stats_matrix_text(database.get_detailed_pair_strategy_stats(), database.get_backtest_results(), payout=rt["payout"], wr_threshold=rt["wr_threshold"])
@@ -2983,6 +3090,7 @@ def handle_callback(update, context):
             cnt = restore_all_deleted_strategies(STRATEGIES_CONFIG_FILE)
             with _CFG_LOCK:
                 strategies_status.update(load_all_strategy_config(STRATEGIES_CONFIG_FILE))
+                _persist_strategies_status(strategies_status)
             _safe_edit(query, f"♻️ Відновлено <b>{cnt}</b> стратегій. У реєстрі: {len(STRATEGIES_META)}.", parse_mode="HTML", reply_markup=strategy_keyboard())
         elif action == "stats_clear_ask":
             _safe_edit(query, "⚠️ <b>Очистити всю статистику?</b>", parse_mode="HTML", reply_markup=clear_stats_confirm_keyboard())
@@ -2997,6 +3105,7 @@ def handle_callback(update, context):
                 with _CFG_LOCK:
                     strategies_status.clear()
                     strategies_status.update(load_all_strategy_config(STRATEGIES_CONFIG_FILE))
+                    _persist_strategies_status(strategies_status)
                     _PAIR_LOSS_STREAK.clear()
                     _PAIR_COOLDOWN_UNTIL.clear()
                 AUTO_SCAN_CHATS.clear()
@@ -3050,6 +3159,11 @@ def handle_callback(update, context):
             database.set_bot_setting("sr_require_near", "true" if p_cfg["sr_require_near"] else "false")
             database.set_bot_setting("conflict_mode", p_cfg["conflict_mode"])
             database.set_bot_setting("confluence_threshold", f"{p_cfg['confluence_threshold']:.1f}")
+            for tk in ("early_sr", "meta_ml", "approved_only", "news_filter"):
+                database.set_bot_setting(tk, "true" if p_cfg[tk] else "false")
+                if tk == "meta_ml":
+                    meta_filter.enabled = bool(p_cfg[tk])
+            database.set_bot_setting("bt_tier", str(p_cfg["bt_tier"]))
             rt = _get_runtime_settings()
             _safe_edit(query, _settings_summary_text(rt), parse_mode="HTML", reply_markup=settings_menu_keyboard(rt))
         elif action == "set_as_sched" and len(parts) == 2 and parts[1] in ("day_window", "24_5", "active_sessions"):
@@ -3370,11 +3484,12 @@ def _apply_v26_live_whitelist():
         active_set = {str(s) for s in (wl.get("active_strategies") or [])}
         deleted_list = [str(s) for s in (wl.get("deleted_strategies") or [])]
 
-        for p_name in PAIRS_MAP:
+        if not database.apply_pair_strategy_statuses([(p, k, (p, k) in wl_set) for p in PAIRS_MAP for k in STRATEGIES_META]):
+            return  # без прапорця: повторимо при наступному запуску
+        with _CFG_LOCK:
             for skey in list(STRATEGIES_META.keys()):
-                database.set_pair_strategy_status(p_name, skey, (p_name, skey) in wl_set)
-        for skey in list(STRATEGIES_META.keys()):
-            strategies_status[skey] = skey in active_set
+                strategies_status[skey] = skey in active_set
+            wl_cfg_snap = dict(strategies_status)
         if "save_deleted_strategies" in globals() and callable(globals()["save_deleted_strategies"]):
             globals()["save_deleted_strategies"](deleted_list)
         else:
@@ -3389,6 +3504,7 @@ def _apply_v26_live_whitelist():
             "confluence_weights": wl.get("confluence_weights", {}),
         }, ensure_ascii=False))
         database.set_bot_setting("approved_only", "1")
+        save_strategies_config(wl_cfg_snap)
         database.set_bot_setting("live_v26_4_applied", "1")
         global _HS_COMBOS_CACHE
         with _CFG_LOCK:
@@ -3410,7 +3526,9 @@ def main():
         logger.warning("ADMIN_IDS не задано: адмін-команди заблоковано.")
     bot = Bot(token=token)
     database.init_db()
+    _restore_strategies_status()
     _apply_v26_live_whitelist()
+    _migrate_auto_disable_48()
     AUTO_SCAN_CHATS.update(c for c in database.get_autoscan_chats() if is_allowed(c, c))
     if not ADMIN_IDS and not ALLOWED_CHAT_IDS:
         logger.warning("ADMIN_IDS і ALLOWED_CHAT_IDS порожні: бот відкритий для всіх.")

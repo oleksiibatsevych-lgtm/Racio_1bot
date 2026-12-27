@@ -232,6 +232,9 @@ def signal_card(pair, cand, entry, now, tz_name: str = "Europe/Kyiv", risk_amoun
     if cand.get("feed_tag"):
         metrics.append(html.escape(str(cand["feed_tag"])))
     parts.append(f"📊 Ринок: {' | '.join(metrics)}")
+    if cand.get("preset_label"):
+        _em = str(cand.get("exp_mode") or "FIX").upper()
+        parts.append(f"🎛 Режим: <b>{html.escape(str(cand['preset_label']))}</b> · {_em} ({exp} хв)")
     return "\n".join(parts)
 
 
@@ -609,4 +612,46 @@ def time_stats_text(time_stats: dict, payout: float = PAYOUT, wr_threshold: floa
             continue
         wr = w / t * 100.0
         lines.append(f"  {wr_badge(w, t, payout, wr_threshold)} <b>{h:02d}:00–{h:02d}:59 UTC</b> — <b>{wr:.1f}%</b> ({w}✅/{t - w}❌ · {t})")
+    return "\n".join(lines)
+
+
+def preset_stats_text(data: dict) -> str:
+    """Форматований звіт статистики по 3 розширених профілях + custom та FIX vs DYN."""
+    labels = {
+        "conservative": "🛡 Консерв.",
+        "balanced": "⚖️ Збаланс.",
+        "active": "⚡ Активний",
+        "custom": "🔧 Ручний (custom)",
+        "legacy": "📦 Старі (до V27.3)",
+    }
+    def _fmt_bucket(title_line: str, b: dict) -> str:
+        w, l, n = int(b.get("wins", 0)), int(b.get("losses", 0)), int(b.get("neutral", 0))
+        dec = w + l
+        wr = (w / dec * 100.0) if dec else 0.0
+        ml = int(b.get("micro_loss", 0))
+        mls = int(b.get("max_ls", 0))
+        warn = " · <i>мала вибірка</i>" if dec < 30 else ""
+        ml_pct = f" ({ml}/{l})" if l else ""
+        return (
+            f"<b>{html.escape(title_line)}</b>\n"
+            f"  {w}W / {l}L / {n}N · <b>{wr:.1f}% WR</b>{warn}\n"
+            f"  Макс. серія мінусів: <b>{mls}</b> · мікро-мінуси ≤2п: <b>{ml}</b>{ml_pct}"
+        )
+
+    lines = ["📊 <b>Статистика за режимами</b>"]
+    presets = (data or {}).get("presets") or {}
+    if not presets:
+        lines.append("\nПоки немає закритих угод для порівняння.")
+    else:
+        for k in ("conservative", "balanced", "active", "custom", "legacy"):
+            if k in presets:
+                lines.append("\n" + _fmt_bucket(labels.get(k, k), presets[k]))
+
+    exp_modes = (data or {}).get("exp_modes") or {}
+    if exp_modes:
+        lines.append("\n⏱ <b>Порівняння експірації (лайв):</b>")
+        for ek in ("DYN", "FIX", "UNKNOWN"):
+            if ek in exp_modes:
+                elbl = {"DYN": "Динамічна (DYN)", "FIX": "Фіксована (FIX)", "UNKNOWN": "Не вказано"}.get(ek, ek)
+                lines.append(_fmt_bucket(elbl, exp_modes[ek]))
     return "\n".join(lines)

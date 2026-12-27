@@ -60,8 +60,8 @@ PRUNE_MIN_TRADES = int(os.environ.get("PRUNE_MIN_TRADES", "20"))
 LAB_SOURCE = os.environ.get("LAB_SOURCE", "dukascopy").lower()
 LAB_DAYS = int(os.environ.get("LAB_DAYS", "90"))
 
-# Збалансований режим: поріг авто-вимкнення вищий за точку беззбитковості (54.1% при 85%)
-AUTO_DISABLE_WR_THRESHOLD = float(os.environ.get("AUTO_DISABLE_WR_THRESHOLD", "0.55"))
+# Авто-вимкнення за WR: фіксовано 48% (стара змінна оточення ігнорується; змінити можна кнопками в боті)
+AUTO_DISABLE_WR_THRESHOLD = 0.48
 AUTO_DISABLE_MIN_LIVE_PAIR = int(os.environ.get("AUTO_DISABLE_MIN_LIVE_PAIR", "8"))
 AUTO_DISABLE_MIN_LIVE_GLOBAL = int(os.environ.get("AUTO_DISABLE_MIN_LIVE_GLOBAL", "15"))
 AUTO_DISABLE_MIN_BT_PAIR = int(os.environ.get("AUTO_DISABLE_MIN_BT_PAIR", "15"))
