@@ -22,14 +22,20 @@ import channels_patterns as cp
 
 logger = logging.getLogger(__name__)
 
-_SENT_NEWS_KEYS: set[str] = set()
-_SENT_PATTERN_KEYS: dict[str, float] = {}
+import threading
+_SENT_NEWS_LOCK = threading.Lock()
+_SENT_NEWS_KEYS: set[tuple[str, str]] = set()
+_AI_DAY_MAP_CACHE: tuple[str, dict[str, Any]] | None = None
 
 
 # ---------------------------------------------------------------------------
 # AI Day Map state (persisted via database.get_bot_setting / set_bot_setting)
 # ---------------------------------------------------------------------------
 def load_ai_day_map(database_mod) -> dict[str, Any]:
+    global _AI_DAY_MAP_CACHE
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if _AI_DAY_MAP_CACHE is not None and _AI_DAY_MAP_CACHE[0] == today:
+        return dict(_AI_DAY_MAP_CACHE[1])
     try:
         raw = database_mod.get_bot_setting("ai_day_map_json", "")
         if raw:
@@ -40,15 +46,19 @@ def load_ai_day_map(database_mod) -> dict[str, Any]:
                 data.setdefault("summary", "")
                 data.setdefault("date", "")
                 data.setdefault("macro_label", "")
-                return data
+                _AI_DAY_MAP_CACHE = (today, data)
+                return dict(data)
     except Exception as e:
         logger.debug(f"load_ai_day_map error: {e}")
     return {"date": "", "summary": "", "muted_pairs": [], "pair_states": {}, "macro_label": ""}
 
 
 def save_ai_day_map(database_mod, data: dict[str, Any]) -> None:
+    global _AI_DAY_MAP_CACHE
     try:
         database_mod.set_bot_setting("ai_day_map_json", json.dumps(data, ensure_ascii=False))
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        _AI_DAY_MAP_CACHE = (today, dict(data))
     except Exception as e:
         logger.warning(f"save_ai_day_map error: {e}")
 
@@ -87,9 +97,9 @@ def reset_ai_mutes(database_mod) -> None:
 # Regime classifier for 21 pairs: FLAT / TREND / STORM
 # ---------------------------------------------------------------------------
 def classify_pair_regime(df5: pd.DataFrame | None, df15: pd.DataFrame | None = None) -> str:
-    df = df15 if (df15 is not None and len(df15) >= 35) else df5
-    if df is None or len(df) < 35:
-        return "FLAT"
+    df = df15 if (df15 is not None and len(df15) >= 60) else df5
+    if df is None or len(df) < 60:
+        return "UNKNOWN"
     h = df["high"].to_numpy(dtype=float)
     l = df["low"].to_numpy(dtype=float)
     c = df["close"].to_numpy(dtype=float)
@@ -162,7 +172,7 @@ def fetch_public_fx_rss(currency: str = "", max_items: int = 6, timeout: int = 6
                 title = (t_el.text or "").strip() if t_el is not None else ""
                 if not title or title in seen:
                     continue
-                if ccy and ccy not in title.upper() and ccy not in ("USD", "EUR") and len(out) >= 2:
+                if ccy and ccy not in title.upper() and len(out) >= 2:
                     continue
                 seen.add(title)
                 out.append(title[:160])
@@ -177,8 +187,8 @@ def check_upcoming_news_alerts(
     get_upcoming_news_fn,
     pairs: list[str],
     now: datetime | None = None,
-    min_ahead_min: int = 7,
-    max_ahead_min: int = 14,
+    min_ahead_min: int = 5,
+    max_ahead_min: int = 30,
     database_mod=None,
     ai_analyzer_fn=None,
     macro_label: str = "",
@@ -189,9 +199,10 @@ def check_upcoming_news_alerts(
     if now_dt.tzinfo is None:
         now_dt = now_dt.replace(tzinfo=timezone.utc)
     alerts: list[str] = []
-    persisted = _load_sent_news_keys(database_mod, now_dt)
-    _SENT_NEWS_KEYS.clear()
-    _SENT_NEWS_KEYS.update(persisted)
+    with _SENT_NEWS_LOCK:
+        persisted = _load_sent_news_keys(database_mod, now_dt)
+        if persisted:
+            _SENT_NEWS_KEYS.update(persisted)
     seen_events: set[tuple[str, str]] = set()
     for pair in pairs:
         try:
@@ -222,10 +233,11 @@ def check_upcoming_news_alerts(
             if not (min_ahead_min <= mins_left <= max_ahead_min):
                 continue
             ev_key = (f"{ev_dt.strftime('%Y-%m-%d %H:%M')}_{ccy}", title)
-            if ev_key in _SENT_NEWS_KEYS or ev_key in seen_events:
-                continue
-            seen_events.add(ev_key)
-            _SENT_NEWS_KEYS.add(ev_key)
+            with _SENT_NEWS_LOCK:
+                if ev_key in _SENT_NEWS_KEYS or ev_key in seen_events:
+                    continue
+                seen_events.add(ev_key)
+                _SENT_NEWS_KEYS.add(ev_key)
             forecast = str(ev.get("forecast") or "").strip()
             previous = str(ev.get("previous") or "").strip()
             affected = [p for p in pairs if ccy and ccy in p.upper()]
@@ -267,7 +279,8 @@ def check_upcoming_news_alerts(
                 f"<i>Порада: уникайте входів за 10–15 хв до та після виходу.</i>"
             )
     if alerts:
-        _save_sent_news_keys(database_mod, _SENT_NEWS_KEYS, now_dt)
+        with _SENT_NEWS_LOCK:
+            _save_sent_news_keys(database_mod, set(_SENT_NEWS_KEYS), now_dt)
     return alerts
 
 
@@ -400,7 +413,7 @@ def format_why_no_signal(
         lines.append(f"• Блок новин: ⛔ {html.escape(news_reason)}")
     if ch_info:
         us = " (⚠️ недохід — відбиття скасовано)" if ch_info.get("undershoot") else ""
-        lines.append(f"• Канал 15m: <b>{ch_info['type']}</b> · торкань {ch_info['top_touches']}+{ch_info['bot_touches']} · ширина {ch_info['width_atr']:.1f} ATR{us}")
+        lines.append(f"• Канал 15m: <b>{ch_info.get('type', '—')}</b> · торкань {ch_info.get('top_touches', 0)}+{ch_info.get('bot_touches', 0)} · ширина {float(ch_info.get('width_atr') or 0):.1f} ATR{us}")
     if pat_info:
         lines.append(f"• Фігура 15m: 🔥 <b>{html.escape(pat_info['name'])} ({pat_info['direction']})</b> — {html.escape(pat_info['reason'])}")
     if rl_info and rl_info.get("label"):
@@ -419,6 +432,6 @@ def format_bvm_report(bvm: dict, currency: str = "") -> str:
     m = bvm.get("manual") or {}
     return (
         "⚔️ <b>СИГНАЛИ БОТА vs МОЇ РУЧНІ УГОДИ</b>\n"
-        f"🤖 За ботом: <b>{b.get('total', 0)}</b> уг. · WR <b>{b.get('wr', 0):.1f}%</b> · PnL <b>{b.get('pnl', 0):+,.2f}{cur}</b>\n"
+        f"🤖 За ботом: <b>{b.get('total', 0)}</b> уг. · WR <b>{b.get('wr', 0):.1f}%</b> · PnL <b>{(b.get('pnl') or 0):+,.2f}{cur}</b>\n"
         f"✋ Вручну: <b>{m.get('total', 0)}</b> уг. · WR <b>{m.get('wr', 0):.1f}%</b> · PnL <b>{m.get('pnl', 0):+,.2f}{cur}</b>"
     )

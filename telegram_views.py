@@ -70,7 +70,8 @@ def format_wr_tag(wr_entry: dict | None, payout: float = PAYOUT, prune_th: float
 
 
 def progress_bar(percent):
-    filled = max(0, min(10, round(percent / 10)))
+    val = float(percent) if percent is not None else 0.0
+    filled = max(0, min(10, round(val / 10)))
     return "█" * filled + "░" * (10 - filled)
 
 
@@ -89,8 +90,14 @@ def compute_signal_confidence(cand: dict, payout: float = PAYOUT) -> tuple[int, 
     sig_dir = str(cand.get("signal") or "CALL").upper()
     score = 50.0
 
-    c_votes = int(cand.get("call_votes") or 0)
-    p_votes = int(cand.get("put_votes") or 0)
+    c_fams = cand.get("call_families")
+    p_fams = cand.get("put_families")
+    if isinstance(c_fams, (list, tuple, set)) or isinstance(p_fams, (list, tuple, set)):
+        c_votes = len(set(c_fams or ()))
+        p_votes = len(set(p_fams or ()))
+    else:
+        c_votes = int(cand.get("call_votes") or 0)
+        p_votes = int(cand.get("put_votes") or 0)
     total_votes = c_votes + p_votes
     if total_votes > 0:
         win_votes = max(c_votes, p_votes)
@@ -183,7 +190,7 @@ def wr_line(title, rows, auto_disabled=False, payout: float = PAYOUT, wr_thresho
 
 def big_digits(value) -> str:
     """Великі цифри-кнопки: Telegram не дозволяє змінювати розмір шрифту."""
-    return "".join(f"{d}\ufe0f\u20e3" for d in str(int(value)))
+    return "".join(f"{d}\ufe0f\u20e3" for d in str(int(round(float(value)))))
 
 
 def signal_card(pair, cand, entry, now, tz_name: str = "Europe/Kyiv", risk_amount: float | None = None):

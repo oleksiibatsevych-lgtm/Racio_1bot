@@ -1788,7 +1788,7 @@ def full_backtest_keyboard(rt=None):
         [InlineKeyboardButton("⏱ Затримка входу, секунд:", callback_data="noop")],
         [InlineKeyboardButton(f"• {d} •" if d == cur else d, callback_data=f"fbt_delay|{d}") for d in BT_DELAYS],
         [InlineKeyboardButton(f"📅 {rt['bt_days']}д · {BT_TIER_SHORT.get(rt.get('bt_tier', 'v24'), 'WR≥50%')} · WF {'ON' if rt.get('bt_wf_mode', True) else 'OFF'} (змінити)", callback_data="settings|lab")],
-        [InlineKeyboardButton("▶️ Запустити бектест (154 стратегії · окремо)", callback_data="fbt_run")],
+        [InlineKeyboardButton(f"▶️ Запустити бектест ({len(STRATEGIES_META)} стратегій · окремо)", callback_data="fbt_run")],
         [InlineKeyboardButton(("✅ " if rt["approved_only"] else "❌ ") + f"Лише перевірені ({len(_approved_info()['items'])})", callback_data="tgl|approved_only")],
         [InlineKeyboardButton(f"🎯 Застосувати ТОП-сегменти ({len(_approved_info()['items'])})", callback_data="apply_approved")],
         [InlineKeyboardButton("🏠 Меню", callback_data="main_menu")],
@@ -3522,7 +3522,7 @@ def _apply_v26_live_whitelist():
     """Одноразово застосовує готовий список V26 (89 схвалених + граничні кандидати),
     вимикає й приховує решту стратегій та вмикає approved_only=1."""
     try:
-        if database.get_bot_setting("live_v26_4_applied") == "1":
+        if database.get_bot_setting("live_v28_4_applied") == "1":
             return
         wl_path = Path(__file__).resolve().parent / "live_v26_whitelist.json"
         if not wl_path.exists():
@@ -3554,14 +3554,14 @@ def _apply_v26_live_whitelist():
         }, ensure_ascii=False))
         database.set_bot_setting("approved_only", "1")
         save_strategies_config(wl_cfg_snap)
-        database.set_bot_setting("live_v26_4_applied", "1")
+        database.set_bot_setting("live_v28_4_applied", "1")
         global _HS_COMBOS_CACHE
         with _CFG_LOCK:
             _HS_COMBOS_CACHE = {str(x) for x in (wl.get("high_streak_combos") or [])}
         global _CONF_WEIGHTS_CACHE
         with _CFG_LOCK:
             _CONF_WEIGHTS_CACHE = {str(k): float(v) for k, v in (wl.get("confluence_weights") or {}).items()}
-        logger.info("V26.4 live whitelist applied: %d combos, %d active, %d hidden, %d high-streak cooldown", len(wl_set), len(active_set), len(deleted_list), len(wl.get("high_streak_combos") or []))
+        logger.info("V28.4 live whitelist applied: %d combos, %d active, %d hidden, %d high-streak cooldown", len(wl_set), len(active_set), len(deleted_list), len(wl.get("high_streak_combos") or []))
     except Exception as e:
         logger.warning("Не вдалося застосувати live_v26_whitelist.json: %s", e)
 

@@ -1,3 +1,17 @@
+## V28.4 (2026-12-28)
+- Додано 6 нових строго каузальних стратегій у `strategies_v28_4_research.py` (реєстр 164 → 170, усі вимкнені за замовчуванням до OOS-бектесту):
+  - `V2_PATTERN_SCORE_5M`, `V2_ATR_BREAK_5M`, `V2_VSA_ANOMALY_3M`, `V2_FRACTAL_DIM_5M`, `V2_HARMONIC_PRZ_15M`, `V2_FUZZY_MA_RSI_5M`.
+- Оновлено `live_v26_whitelist.json` та `strategies_config.json` за результатами бектесту V28.3 (`365д`, `Dukascopy`, `WF ON`, `MTF ON`):
+  - Фільтр: `Approved=YES`, `OOS_Total>=20`, `OOS_WR>=50.0%`, `MaxLossStreak<=6` (355 комбо) → дедуплікація за `(Pair, family)` зі збереженням найсильнішої стратегії в кожному принципі на пару (**204 комбо**, 21 пара, 77 активних, `ALL 54.19%`, `OOS 54.69%`, ~204 сирих входів/день).
+  - Згенеровано 130 `confluence_weights` (`1.04..1.48`) і 141 `high_streak_combos`.
+- Безпечні фікси в `v20_features.py` та `telegram_views.py` (`break_even_pct() = 50.0` не змінювався):
+  - `Л5`: `threading.Lock` навколо `_SENT_NEWS_KEYS` (без `clear()` до завантаження БД).
+  - `Л6`: розширено вікно `news-alert` до `5–30` хв.
+  - `Л8`: `classify_pair_regime` мінімум `60` барів + повертає `UNKNOWN` замість `FLAT`.
+  - `С13`: дедуплікація за `family` у `compute_signal_confidence()` при переданих `call_families`/`put_families`.
+  - Дрібні захисти: `С1` (`cand.get`), `С3` (`ch_info.get`), `С4` (`pnl or 0`), `С5` (`big_digits` rounding), `С6` (`progress_bar(None)`), `С9` (RSS currency filter), `С21` (`load_ai_day_map` кеш на день).
+- У `bot.py` прибрано захардкоджений підпис `154 стратегії` на кнопці бектесту (`len(STRATEGIES_META)`) і оновлено маркер авто-застосування whitelist на `live_v28_4_applied`.
+
 # Changelog
 
 ## v28.3
