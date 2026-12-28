@@ -1405,7 +1405,22 @@ def run(job: dict, loader=load_1m, progress=lambda _msg: None) -> dict:
         total_flat = sum(getattr(ds, "flat_bars", 0) for ds in datasets)
         n_pairs_ok = len(datasets)
 
-    bt_db_rows = [{"pair": p, "strategy": s, "wins": w, "total": t} for (p, s), (w, t) in agg_db.items()]
+    _pair_meta = {
+        (str(r.get("pair") or ""), str(r.get("strategy") or "")): r
+        for r in (sel.get("pair_rows") or [])
+    }
+    bt_db_rows = [
+        {
+            "pair": p,
+            "strategy": s,
+            "wins": w,
+            "total": t,
+            "max_loss_streak": int((_pair_meta.get((p, s)) or {}).get("max_loss_streak") or 0),
+            "oos_wins": int((_pair_meta.get((p, s)) or {}).get("oos_wins") or 0),
+            "oos_total": int((_pair_meta.get((p, s)) or {}).get("oos_total") or 0),
+        }
+        for (p, s), (w, t) in agg_db.items()
+    ]
     info = {
         "payout": cfg["payout"], "delay_sec": int(cfg.get("delay_sec", 15)), "spread_pips": float(BT_SPREAD_PIPS), "pairs": n_pairs_ok, "days": days,
         "source": ", ".join(sorted(sources)), "mode": ("RAW" if raw_mode else cfg["conflict_mode"]),

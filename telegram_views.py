@@ -204,7 +204,7 @@ def signal_card(pair, cand, entry, now, tz_name: str = "Europe/Kyiv", risk_amoun
 
     early_tag = " · ⚡ <b>S/R РАННІЙ ВХІД</b>" if cand.get("early_sr") else ""
     parts = [
-        f"<b>{html.escape(clean_pair)} · {direction}</b>{early_tag}",
+        f"<code>{html.escape(clean_pair)}</code> · <b>{direction}</b>{early_tag}",
         f"⏳ <b>ЕКСПІРАЦІЯ: {exp} ХВИЛИН</b>",
         f"👉 {big_digits(exp)} <b>ХВ</b>",
         f"🕒 До <b>{expires_local:%H:%M} {html.escape(tz_label)}</b> ({expires_utc:%H:%M} UTC) · {exp_mode_label}",
@@ -277,25 +277,6 @@ def stats_text(rows, period, auto_disabled_global=None, payout: float = PAYOUT, 
 
     lines.append(f"{wr_badge(wins, total, payout, wr_threshold)} <b>Загалом:</b> <b>{wr_pct:.1f}%</b> ({wins}✅ / {losses}❌ · {total} угод)")
     lines.append(f"<i>Поріг авто-вимкнення: &lt;{float(wr_threshold) * 100:.0f}% WR</i>")
-    lines.append("\n<b>📌 По стратегіях</b>")
-    for cat_key, cat_title in STRATEGY_CATEGORIES.items():
-        cat_items = []
-        for s_key, meta in STRATEGIES_META.items():
-            if meta["category"] != cat_key:
-                continue
-            sub = [r for r in decisive if r.get("strategy") == s_key]
-            if not sub:
-                continue
-            sw = sum(r["result"] == "WIN" for r in sub)
-            cat_items.append((sw / len(sub), len(sub), sw, s_key, meta["title"]))
-        if not cat_items:
-            continue
-        cat_items.sort(reverse=True)
-        lines.append(f"<i>{html.escape(cat_title)}</i>")
-        for wr, sn, sw, s_key, title in cat_items:
-            tag = " ⛔" if s_key in disabled_set else ""
-            lines.append(f"  {wr_badge(sw, sn, payout, wr_threshold)} {html.escape(title)} — <b>{wr * 100:.1f}%</b> ({sw}✅/{sn - sw}❌){tag}")
-
     pair_groups = {}
     for r in decisive:
         pair_groups.setdefault(format_pair_name(r.get("ticker")), []).append(r)

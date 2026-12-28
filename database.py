@@ -154,6 +154,9 @@ def init_db():
             cursor.execute("ALTER TABLE signals ADD COLUMN IF NOT EXISTS preset_name VARCHAR(32);")
             cursor.execute("ALTER TABLE signals ADD COLUMN IF NOT EXISTS exp_mode VARCHAR(16);")
             cursor.execute("ALTER TABLE signals ALTER COLUMN pips TYPE DOUBLE PRECISION USING pips::double precision;")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_signals_chat_created ON signals (chat_id, created_at);")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_signals_status ON signals (status);")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_signals_ticker_strategy_status ON signals (ticker, strategy, status);")
             cursor.execute("CREATE TABLE IF NOT EXISTS pair_strategy_settings (pair_name VARCHAR(50), strategy_key VARCHAR(50), is_active BOOLEAN DEFAULT TRUE, PRIMARY KEY (pair_name, strategy_key));")
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS strategy_auto_status (

@@ -25,6 +25,7 @@ from telegram.ext import CallbackQueryHandler, CommandHandler, DispatcherHandler
 load_dotenv()
 import database
 import db_reset
+from bot_presets import SETTINGS_PRESETS, compute_backtest_metadata, detect_preset
 import manual_queue
 import sr_levels
 import chart_generator
@@ -170,14 +171,48 @@ def _approved_info() -> dict:
         return {"items": set(), "created": "", "best_expiry": {}, "best_exp_min": {}}
 
 
+_PAIR_MANUAL_PAUSED: set[str] | None = None
+
+
+def _load_manual_paused_pairs() -> set[str]:
+    global _PAIR_MANUAL_PAUSED
+    if _PAIR_MANUAL_PAUSED is not None:
+        return _PAIR_MANUAL_PAUSED
+    try:
+        raw = database.get_bot_setting("manual_paused_pairs") or "[]"
+        data = json.loads(raw)
+        _PAIR_MANUAL_PAUSED = {normalize_pair_name(x) for x in data if isinstance(x, str)} if isinstance(data, list) else set()
+    except Exception:
+        _PAIR_MANUAL_PAUSED = set()
+    return _PAIR_MANUAL_PAUSED
+
+
+def _set_pair_manual_pause(pair_name: str, paused: bool):
+    key = normalize_pair_name(pair_name)
+    with _CFG_LOCK:
+        s = _load_manual_paused_pairs()
+        if paused:
+            s.add(key)
+        else:
+            s.discard(key)
+            _PAIR_LOSS_STREAK[key] = 0
+        _PAIR_COOLDOWN_UNTIL.pop(key, None)
+        snap = sorted(s)
+    database.set_bot_setting("manual_paused_pairs", json.dumps(snap, ensure_ascii=False))
+
+
 def _is_pair_cooled_down(pair_name: str):
-    until = _PAIR_COOLDOWN_UNTIL.get(normalize_pair_name(pair_name))
+    key = normalize_pair_name(pair_name)
+    with _CFG_LOCK:
+        if key in _load_manual_paused_pairs():
+            return True, 0
+    until = _PAIR_COOLDOWN_UNTIL.get(key)
     if not until:
         return False, 0
     rem = (until - get_utc_now()).total_seconds()
     if rem > 0:
         return True, max(1, int((rem + 59) // 60))
-    _PAIR_COOLDOWN_UNTIL.pop(normalize_pair_name(pair_name), None)
+    _PAIR_COOLDOWN_UNTIL.pop(key, None)
     return False, 0
 
 
@@ -370,26 +405,58 @@ def _today_stats_line(chat_id) -> str:
         return "невідомо"
 
 
+def _pair_stats_line(chat_id, pair_name: str) -> str:
+    try:
+        key = normalize_pair_name(pair_name)
+        rows = database.get_chat_signals(chat_id, since=period_start("all", get_utc_now()))
+        dec = [
+            r for r in (rows or [])
+            if r.get("status") == "CLOSED" and r.get("result") in ("WIN", "LOSS")
+            and normalize_pair_name(r.get("ticker") or "") == key
+        ]
+        if not dec:
+            return "немає закритих угод"
+        w = sum(1 for r in dec if r["result"] == "WIN")
+        l = len(dec) - w
+        return f"{w / len(dec) * 100:.1f}% WR ({w}✅ / {l}❌ · {len(dec)} угод)"
+    except Exception:
+        return "невідомо"
+
+
 def _record_pair_outcome(pair_name: str, result: str, chat_id=None):
     key = normalize_pair_name(pair_name)
     rt = _get_runtime_settings()
     limit = int(rt.get("loss_cooldown_limit", 2))
-    cd_mins = int(rt.get("loss_cooldown_mins", 30))
     triggered_streak = 0
     with _CFG_LOCK:
         if result == "WIN":
             _PAIR_LOSS_STREAK[key] = 0
             return
         if result == "LOSS":
+            if key in _load_manual_paused_pairs():
+                return
             streak = int(_PAIR_LOSS_STREAK.get(key, 0)) + 1
             _PAIR_LOSS_STREAK[key] = streak
             if limit > 0 and streak >= limit:
                 _PAIR_LOSS_STREAK[key] = 0
-                _PAIR_COOLDOWN_UNTIL[key] = get_utc_now() + timedelta(minutes=cd_mins)
                 triggered_streak = streak
     if triggered_streak and chat_id and bot is not None:
         try:
-            bot.send_message(chat_id=chat_id, text=f"⏸ <b>Охолодження пари {html.escape(key)}:</b> {triggered_streak} LOSS поспіль → пауза на {cd_mins} хв.", parse_mode="HTML")
+            pstat = _pair_stats_line(chat_id, key)
+            kb = InlineKeyboardMarkup([[
+                InlineKeyboardButton(f"⏸ Поставити паузу {key}", callback_data=f"pair_pause|{key}"),
+                InlineKeyboardButton("▶️ Залишити ON", callback_data=f"pair_resume|{key}"),
+            ]])
+            bot.send_message(
+                chat_id=chat_id,
+                text=(
+                    f"⚠️ <b>Серія невдач по <code>{html.escape(key)}</code>:</b> {triggered_streak} LOSS поспіль.\n"
+                    f"📊 Статистика пари: <b>{html.escape(pstat)}</b>\n"
+                    f"Авто-пауза вимкнена — поставити пару на ручну паузу?"
+                ),
+                parse_mode="HTML",
+                reply_markup=kb,
+            )
         except Exception:
             logger.debug("ignored exception", exc_info=True)
         if rt.get("ai_mode", "on") != "off" and (ai_advisor_instance.api_key or ai_advisor_instance.openrouter_key):
@@ -402,40 +469,7 @@ def _record_pair_outcome(pair_name: str, result: str, chat_id=None):
             threading.Thread(target=_send_tilt_coach, daemon=True).start()
 
 
-SETTINGS_PRESETS = {
-    "conservative": {
-        "label": "🛡 Консерв.",
-        "min_confidence": 68, "sr_require_near": True, "conflict_mode": "CONC", "confluence_threshold": 2.5,
-        "early_sr": False, "meta_ml": True, "approved_only": True, "news_filter": True, "bt_tier": "lb50",
-    },
-    "balanced": {
-        "label": "⚖️ Збаланс.",
-        "min_confidence": 62, "sr_require_near": False, "conflict_mode": "CONC", "confluence_threshold": 2.0,
-        "early_sr": True, "meta_ml": True, "approved_only": True, "news_filter": True, "bt_tier": "v24",
-    },
-    "active": {
-        "label": "⚡ Активний",
-        "min_confidence": 56, "sr_require_near": False, "conflict_mode": "CONC", "confluence_threshold": 1.5,
-        "early_sr": True, "meta_ml": False, "approved_only": False, "news_filter": True, "bt_tier": "v24",
-    },
-}
-
-
-def _detect_preset(rt: dict) -> str | None:
-    for pk, p in SETTINGS_PRESETS.items():
-        if (
-            int(rt.get("min_confidence", 0)) == p["min_confidence"]
-            and bool(rt.get("sr_require_near", False)) == p["sr_require_near"]
-            and str(rt.get("conflict_mode", "")) == p["conflict_mode"]
-            and abs(float(rt.get("confluence_threshold", 0.0)) - p["confluence_threshold"]) < 0.05
-            and bool(rt.get("early_sr", True)) == p["early_sr"]
-            and bool(rt.get("meta_ml", True)) == p["meta_ml"]
-            and bool(rt.get("approved_only", False)) == p["approved_only"]
-            and bool(rt.get("news_filter", True)) == p["news_filter"]
-            and str(rt.get("bt_tier", "v24")) == p["bt_tier"]
-        ):
-            return pk
-    return None
+_detect_preset = detect_preset
 
 
 def _get_runtime_settings():
@@ -1258,12 +1292,14 @@ def notify_settlement(sig, result, exit_price, pips):
     if ai_advisor_instance.api_key and result in ("WIN", "LOSS", "NEUTRAL"):
         btns.append(InlineKeyboardButton("🤖 AI-розбір", callback_data=f"review|{sig['id']}"))
     markup = InlineKeyboardMarkup([btns]) if btns else None
+    updated_text = (sig.get("message_text") or "") + "\n\n" + report
     try:
-        bot.edit_message_text(chat_id=sig["chat_id"], message_id=sig["message_id"], text=(sig.get("message_text") or "") + "\n\n" + report, parse_mode="HTML", reply_markup=markup)
+        bot.edit_message_caption(chat_id=sig["chat_id"], message_id=sig["message_id"], caption=updated_text[:1024], parse_mode="HTML", reply_markup=markup)
+        return
     except Exception:
-        logger.debug("ignored exception", exc_info=True)
+        pass
     try:
-        bot.send_message(chat_id=sig["chat_id"], text=f"#{sig['id']} " + report, parse_mode="HTML", reply_to_message_id=sig["message_id"], allow_sending_without_reply=True)
+        bot.edit_message_text(chat_id=sig["chat_id"], message_id=sig["message_id"], text=updated_text, parse_mode="HTML", reply_markup=markup)
     except Exception:
         logger.debug("ignored exception", exc_info=True)
 
@@ -1418,19 +1454,25 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
             _cur_preset = _detect_preset(rt) or "custom"
             cand["preset_label"] = SETTINGS_PRESETS[_cur_preset]["label"] if _cur_preset in SETTINGS_PRESETS else "🔧 Ручний"
             text = signal_card(pair_name, cand, entry, now, tz_name=rt["timezone"])
-            message = bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=signal_action_keyboard(cand["strategy"]))
+            _sig_markup = signal_action_keyboard(cand["strategy"])
+            _chart_buf = None
             try:
                 _tf_df = frames.get(tf_label.lower()) if isinstance(frames, dict) else None
                 if _tf_df is None and isinstance(frames, dict):
                     _tf_df = frames.get("5m") or frames.get("1m")
                 _sr_for_chart = sr_levels.analyze_pair_sr(pair_name, frames.get("5m"), frames.get("15m"), frames.get("60m"), live_price=entry) if isinstance(frames, dict) else None
-                _send_signal_chart_async(
-                    chat_id, pair_name, _tf_df, direction=cand.get("signal"),
-                    entry_price=entry, sr_plan=_sr_for_chart, tf_label=tf_label.upper(),
-                    subtitle=f"{cand.get('strategy', '')} ({expiration}хв)", reply_to_message_id=message.message_id,
-                )
+                if _tf_df is not None and not _tf_df.empty:
+                    _chart_buf = chart_generator.render_signal_chart(
+                        pair_name=pair_name, df=_tf_df, direction=cand.get("signal"),
+                        entry_price=entry, sr_plan=_sr_for_chart, tf_label=tf_label.upper(),
+                        subtitle=f"{cand.get('strategy', '')} ({expiration}хв)",
+                    )
             except Exception:
-                logger.debug("ignored exception", exc_info=True)
+                logger.debug("chart render skipped", exc_info=True)
+            if _chart_buf and len(text) <= 950:
+                message = bot.send_photo(chat_id=chat_id, photo=_chart_buf, caption=text, parse_mode="HTML", reply_markup=_sig_markup)
+            else:
+                message = bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=_sig_markup)
             sig_id = database.save_signal(
                 chat_id=chat_id, message_id=message.message_id, ticker=ticker_finnhub, signal_type=cand["signal"],
                 entry_price=entry, primary_tf=tf_label, score=cand.get("confirmations", 0), expiration_mins=expiration,
@@ -1814,7 +1856,7 @@ def lab_settings_keyboard(rt=None):
             InlineKeyboardButton(("✅ WF + Експ≤4г" if wf_on else "❌ WF + Експ≤4г"), callback_data="tgl_bt_wf"),
             InlineKeyboardButton(("✅ Мульти-ТФ CP" if mtf_on else "❌ Мульти-ТФ CP"), callback_data="tgl_bt_mtf"),
         ],
-        [InlineKeyboardButton("▶️ Запустити бектест V28.1 (164 + MTF + DYN)", callback_data="fbt_run")],
+        [InlineKeyboardButton("▶️ Запустити бектест V28.3 (164 + MTF + DYN)", callback_data="fbt_run")],
         [InlineKeyboardButton("⬅️ Назад до налаштувань", callback_data="settings|main")],
     ])
 
@@ -2645,20 +2687,7 @@ def _full_backtest_worker(chat_id, status_msg_id, rt, include_cp=False, raw_mode
                 database.upsert_backtest_results(bt_db_rows, replace_all=True)
         except Exception as _bt_e:
             logger.warning(f"Не вдалося зберегти bt_db_rows: {_bt_e}")
-        bt_hs, bt_cw = [], {}
-        _approved_keys = {(str(p), str(k)) for p, k in (approved_list or [])}
-        for _row in (result.get("bt_db_rows") or []):
-            _pk = (str(_row.get("pair") or ""), str(_row.get("strategy") or ""))
-            if _pk not in _approved_keys:
-                continue
-            _key_s = f"{_pk[0]}|{_pk[1]}"
-            if int(_row.get("max_loss_streak") or 0) > 7:
-                bt_hs.append(_key_s)
-            _w, _t = float(_row.get("wins") or 0), float(_row.get("total") or 0)
-            _sf = (_w + 25.0) / (_t + 50.0)
-            _ow, _ot = float(_row.get("oos_wins") or 0), float(_row.get("oos_total") or 0)
-            _eff = (0.60 * _sf + 0.40 * ((_ow + 12.5) / (_ot + 25.0))) if _ot >= 15 else _sf
-            bt_cw[_key_s] = round(max(0.95, min(1.48, 0.95 + (_eff - 0.50) * 6.0)), 2)
+        bt_hs, bt_cw = compute_backtest_metadata(result.get("bt_db_rows") or [], approved_list)
         database.set_bot_setting("approved_segments", json.dumps({
             "items": approved_list,
             "created": result["created"],
@@ -3045,7 +3074,7 @@ def handle_callback(update, context):
         "set_bt_src", "set_bt_days", "set_bt_tier", "tgl_bt_wf", "tgl_bt_mtf", "set_conf", "set_cmod", "set_emod", "set_news", "set_tz", "set_minconf", "tog_sr_near",
         "tgl", "set_queue", "fbt_menu", "fbt_delay", "fbt_run", "fbt_raw", "fbt_v20", "v20", "del_menu", "del_pruned_ask", "del_pruned_confirm",
         "del_one", "del_one_ok", "del_restore_ask", "del_restore_confirm", "review",
-        "set_preset", "set_as_sched", "set_as_off", "set_cd", "radar_ai", "tog_ai_mode",
+        "set_preset", "set_as_sched", "set_as_off", "set_cd", "radar_ai", "tog_ai_mode", "pair_pause", "pair_resume",
     ):
         if not require_admin(update):
             return
@@ -3153,6 +3182,26 @@ def handle_callback(update, context):
                 except Exception as e:
                     bot.send_message(chat_id=chat_id, text=f"❌ Помилка ШІ: {html.escape(str(e)[:120])}")
             threading.Thread(target=_explain_rad, daemon=True).start()
+        elif action == "pair_pause" and len(parts) == 2 and parts[1] in PAIRS_MAP:
+            _pk = parts[1]
+            _set_pair_manual_pause(_pk, True)
+            _pstat = _pair_stats_line(chat_id, _pk)
+            _safe_edit(
+                query,
+                f"⏸ <b>Пару <code>{html.escape(_pk)}</code> поставлено на ручну паузу.</b>\n📊 Статистика: <b>{html.escape(_pstat)}</b>",
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(f"▶️ Увімкнути {_pk}", callback_data=f"pair_resume|{_pk}")]]),
+            )
+        elif action == "pair_resume" and len(parts) == 2 and parts[1] in PAIRS_MAP:
+            _pk = parts[1]
+            _set_pair_manual_pause(_pk, False)
+            _pstat = _pair_stats_line(chat_id, _pk)
+            _safe_edit(
+                query,
+                f"▶️ <b>Пара <code>{html.escape(_pk)}</code> активна.</b>\n📊 Статистика: <b>{html.escape(_pstat)}</b>",
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(f"⏸ Поставити паузу {_pk}", callback_data=f"pair_pause|{_pk}")]]),
+            )
         elif action == "set_preset" and len(parts) == 2 and parts[1] in SETTINGS_PRESETS:
             p_cfg = SETTINGS_PRESETS[parts[1]]
             database.set_bot_setting("min_confidence", str(p_cfg["min_confidence"]))
