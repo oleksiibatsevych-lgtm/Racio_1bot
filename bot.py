@@ -1844,8 +1844,8 @@ def system_settings_keyboard(rt=None):
     rt = rt or _get_runtime_settings()
     tz_lbl = SUPPORTED_TIMEZONES.get(rt["timezone"], ("Київ",))[0]
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🩺 Діагностика (/health)", callback_data="sys|health"), InlineKeyboardButton("🎯 Калібрування (/calib)", callback_data="sys|calib")],
-        [InlineKeyboardButton("📤 Експорт CSV (/export)", callback_data="sys|export"), InlineKeyboardButton("🤖 AI Day Map (/v20)", callback_data="sys|v20")],
+        [InlineKeyboardButton("🩺 Діагностика", callback_data="sys|health"), InlineKeyboardButton("🎯 Калібрування", callback_data="sys|calib")],
+        [InlineKeyboardButton("📤 Експорт CSV", callback_data="sys|export"), InlineKeyboardButton("🤖 AI Day Map", callback_data="sys|v20")],
         [InlineKeyboardButton(f"🕒 Часовий пояс: {tz_lbl}", callback_data="settings|tz")],
         [InlineKeyboardButton("♻️ Повне очищення бота (скидання)", callback_data="db_reset_ask")],
         [InlineKeyboardButton("⬅️ Назад до налаштувань", callback_data="settings|main")],
@@ -3375,8 +3375,10 @@ def handle_callback(update, context):
             class _FakeUpdate:
                 def __init__(self, msg):
                     self.message = msg
+                    self.effective_message = msg
                     self.effective_chat = msg.chat
                     self.effective_user = query.from_user
+                    self.callback_query = None
             _fu = _FakeUpdate(query.message)
             if sub == "health":
                 handle_health_command(_fu, None)
