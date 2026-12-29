@@ -162,11 +162,5 @@
   "PDH_PDL_SWEEP_5M": true,
   "LONDON_FIX_5M": false,
   "POST_NEWS_SPIKE_5M": false,
-  "ADR_STRETCH_5M": true,
-  "V2_ATR_BREAK_5M": false,
-  "V2_FRACTAL_DIM_5M": false,
-  "V2_FUZZY_MA_RSI_5M": false,
-  "V2_HARMONIC_PRZ_15M": false,
-  "V2_PATTERN_SCORE_5M": false,
-  "V2_VSA_ANOMALY_3M": false
+  "ADR_STRETCH_5M": true
 }

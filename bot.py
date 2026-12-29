@@ -218,6 +218,8 @@ def _is_pair_cooled_down(pair_name: str):
 
 _HS_STATE_CACHE = None
 _HS_COMBOS_CACHE = None
+_HS_COMBOS_TS = 0.0
+_CACHE_TTL_60 = 60.0
 
 
 def _get_high_streak_combos() -> set:
@@ -362,6 +364,7 @@ def _record_high_streak_outcome(pair_name: str, strategy_key: str, result: str, 
 
 
 _CONF_WEIGHTS_CACHE = None
+_CONF_WEIGHTS_TS = 0.0
 
 
 def _get_pair_confluence_weights(pair_name: str) -> dict:
@@ -472,7 +475,24 @@ def _record_pair_outcome(pair_name: str, result: str, chat_id=None):
 _detect_preset = detect_preset
 
 
+_RT_SETTINGS_CACHE = None
+_RT_SETTINGS_TS = 0.0
+_RT_SETTINGS_TTL = 20.0
+
+
+def _invalidate_rt_cache():
+    global _RT_SETTINGS_CACHE, _RT_SETTINGS_TS
+    with _CFG_LOCK:
+        _RT_SETTINGS_CACHE = None
+        _RT_SETTINGS_TS = 0.0
+
+
 def _get_runtime_settings():
+    global _RT_SETTINGS_CACHE, _RT_SETTINGS_TS
+    now_ts = time.monotonic()
+    with _CFG_LOCK:
+        if _RT_SETTINGS_CACHE is not None and (now_ts - _RT_SETTINGS_TS) < _RT_SETTINGS_TTL:
+            return dict(_RT_SETTINGS_CACHE)
     defaults = {
         "wr_threshold": float(AUTO_DISABLE_WR_THRESHOLD),
         "prune_threshold": float(PRUNE_WR_THRESHOLD),
@@ -556,6 +576,9 @@ def _get_runtime_settings():
             defaults["bt_delay"] = int(raw["bt_delay"])
     except Exception:
         logger.debug("ignored exception", exc_info=True)
+    with _CFG_LOCK:
+        _RT_SETTINGS_CACHE = dict(defaults)
+        _RT_SETTINGS_TS = time.monotonic()
     return defaults
 
 
@@ -1821,6 +1844,8 @@ def system_settings_keyboard(rt=None):
     rt = rt or _get_runtime_settings()
     tz_lbl = SUPPORTED_TIMEZONES.get(rt["timezone"], ("Київ",))[0]
     return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🩺 Діагностика (/health)", callback_data="sys|health"), InlineKeyboardButton("🎯 Калібрування (/calib)", callback_data="sys|calib")],
+        [InlineKeyboardButton("📤 Експорт CSV (/export)", callback_data="sys|export"), InlineKeyboardButton("🤖 AI Day Map (/v20)", callback_data="sys|v20")],
         [InlineKeyboardButton(f"🕒 Часовий пояс: {tz_lbl}", callback_data="settings|tz")],
         [InlineKeyboardButton("♻️ Повне очищення бота (скидання)", callback_data="db_reset_ask")],
         [InlineKeyboardButton("⬅️ Назад до налаштувань", callback_data="settings|main")],
@@ -3069,7 +3094,7 @@ def handle_callback(update, context):
         _safe_edit(query, "ℹ️ Калькулятор ставки вилучено.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🏠 Меню", callback_data="main_menu")]]))
     elif action in (
         "toggle", "ftog", "cat", "cat_all", "pairs", "pair", "pair_all", "pcat", "pcat_all", "pair_toggle",
-        "stats_clear_ask", "stats_clear_confirm", "db_reset_ask", "db_reset_confirm",
+        "stats_clear_ask", "stats_clear_confirm", "db_reset_ask", "db_reset_confirm", "sys",
         "autodis_list", "autodis_en", "mute1h", "settings", "set_wr", "set_prune", "set_mintr",
         "set_bt_src", "set_bt_days", "set_bt_tier", "tgl_bt_wf", "tgl_bt_mtf", "set_conf", "set_cmod", "set_emod", "set_news", "set_tz", "set_minconf", "tog_sr_near",
         "tgl", "set_queue", "fbt_menu", "fbt_delay", "fbt_run", "fbt_raw", "fbt_v20", "v20", "del_menu", "del_pruned_ask", "del_pruned_confirm",
@@ -3345,6 +3370,22 @@ def handle_callback(update, context):
                 save_strategies_config(changed)
                 strategies_status.update(changed)
             _safe_edit(query, "⚙️ Фільтр оновлено:", reply_markup=thresholds_keyboard() if parts[1] == "auto_disable_49" else filters_keyboard())
+        elif action == "sys" and len(parts) == 2:
+            sub = parts[1]
+            class _FakeUpdate:
+                def __init__(self, msg):
+                    self.message = msg
+                    self.effective_chat = msg.chat
+                    self.effective_user = query.from_user
+            _fu = _FakeUpdate(query.message)
+            if sub == "health":
+                handle_health_command(_fu, None)
+            elif sub == "calib":
+                handle_calib_command(_fu, None)
+            elif sub == "export":
+                handle_export_command(_fu, None)
+            elif sub == "v20":
+                handle_v20_command(_fu, None)
         elif action == "cat" and len(parts) >= 2:
             cat = parts[1]
             page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
@@ -3522,7 +3563,7 @@ def _apply_v26_live_whitelist():
     """Одноразово застосовує готовий список V26 (89 схвалених + граничні кандидати),
     вимикає й приховує решту стратегій та вмикає approved_only=1."""
     try:
-        if database.get_bot_setting("live_v28_4_applied") == "1":
+        if database.get_bot_setting("live_v28_5_applied") == "1":
             return
         wl_path = Path(__file__).resolve().parent / "live_v26_whitelist.json"
         if not wl_path.exists():
@@ -3554,7 +3595,7 @@ def _apply_v26_live_whitelist():
         }, ensure_ascii=False))
         database.set_bot_setting("approved_only", "1")
         save_strategies_config(wl_cfg_snap)
-        database.set_bot_setting("live_v28_4_applied", "1")
+        database.set_bot_setting("live_v28_5_applied", "1")
         global _HS_COMBOS_CACHE
         with _CFG_LOCK:
             _HS_COMBOS_CACHE = {str(x) for x in (wl.get("high_streak_combos") or [])}
@@ -3596,6 +3637,7 @@ def main():
     updater.dispatcher.add_handler(CommandHandler("check", handle_check_command))
     updater.dispatcher.add_handler(CommandHandler("size", handle_size_command))
     updater.dispatcher.add_handler(CommandHandler("health", handle_health_command))
+    updater.dispatcher.add_handler(CommandHandler("diag", handle_health_command))
     updater.dispatcher.add_handler(CommandHandler("backtest", handle_backtest_command))
     updater.dispatcher.add_handler(CommandHandler("export", handle_export_command))
     updater.dispatcher.add_handler(CommandHandler("calib", handle_calib_command))
