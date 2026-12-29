@@ -654,9 +654,9 @@ def evaluate_cp_series(df: pd.DataFrame, strategy_key: str, ind: dict | None = N
         at_top = (h >= upper_end - 0.4 * buf) & (h <= upper_end + buf) & (c < upper_end)
 
         if strategy_key in ("CP_CH_FLAT_15M", "CP_CH_FLAT_5M"):
-            flat_ok = w_ok & (np.abs(norm_slope) < 0.05) & (adx < 25.0)
-            call_m = flat_ok & at_bot & bull_rev & (rsi < 33.0)
-            put_m = flat_ok & at_top & bear_rev & (rsi > 67.0)
+            flat_ok = w_ok & (np.abs(norm_slope) < 0.08) & (adx < 25.0)
+            call_m = flat_ok & at_bot & bull_rev & (rsi < 38.0)
+            put_m = flat_ok & at_top & bear_rev & (rsi > 62.0)
         else:
             up_ok = w_ok & (norm_slope >= 0.05)
             dn_ok = w_ok & (norm_slope <= -0.05)

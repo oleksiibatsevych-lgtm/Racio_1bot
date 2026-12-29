@@ -1,3 +1,13 @@
+## V28.6 (2026-12-30)
+- **Варіант C** у `live_v26_whitelist.json`: база (`стрік ≤ 6`) + `стрік 7–8` при `OOS ≥ 55%`, `OOS_N ≥ 30` та `ALL ≥ 54.05%` (**214** комбо, ALL `54.71%`, OOS `55.72%`).
+- **Легкий потоковий бектест `XPR_*`** у `pipeline_backtest.py` (`_simulate_xpr_from_c5` по `5m` `close` для 21 пари, ~6 МБ RAM).
+- **Послаблені пороги** для малоугодних стратегій (без `CP_CUP_HANDLE_15M`):
+  - `reversion_engine.py`: `REV_RSI14` (`25/75`), `REV_BB3` (`RSI 35/65`), `REV_RSI7` (`20/80`).
+  - `strategy_engine.py`: `CORE_PB_*` (`adx≥20`, `chop≤52`, `rsi7 50`), `CORE_MR_*` (`chop≥48`, `adx≤25`, `htf_rsi 30..70`, `bb 2.0σ`), `CRSI_*` (`15/85`), `KC_RSI_5M` (`l/h` прокол + `rsi14 32/68`), `STARC_*` (`1.8*ATR`, `rsi14 40/60`), `OSC_CONS_*` (`rsi7/stoch 30/70`).
+  - `strategies_patterns_v3.py`: `INN_KALMAN_*` (`|z_k|≥1.5`, `rsi7 38/62`).
+  - `channels_patterns.py`: `CP_CH_FLAT_*` (`|slope|<0.08`, `rsi 38/62`).
+- Фікси `bot.py`: `_FakeUpdate.effective_message` + `callback_query=None` (кнопки `sys|*`), короткі підписи кнопок, авто-скидання `_RT_SETTINGS_CACHE` на `database.set_bot_setting`.
+
 ## V28.5 (2026-12-29)
 - Повністю видалено 6 дослідницьких стратегій V28.4 (`strategies_v28_4_research.py`), які дали `0` проходжень на OOS-бектесті `365д` і створювали >411 тис. зайвих угод (реєстр `170 → 164`).
 - Виправлено `PREFERRED_MODELS` у `ai_advisor.py` (прибрано неіснуючі `gemini-3.8/3.6/3.5`, замінено на `gemini-2.5-flash`, `gemini-2.5-flash-lite`, `gemini-2.0-flash`).

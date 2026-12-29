@@ -202,8 +202,8 @@ def eval_v3_strategy(df: pd.DataFrame, strategy_key: str, ind: dict, htf_trend: 
         k_est, k_std = _kalman_1d(c, q=0.04, r=1.0)
         z_k = (c - k_est) / (k_std + 1e-12)
         calm_vol = vol_ratio <= 2.2
-        bull = calm_vol & (z_k <= -1.85) & (rsi7 < 34.0) & ((c > o) | (lw >= 0.42 * rng))
-        bear = calm_vol & (z_k >= 1.85) & (rsi7 > 66.0) & ((c < o) | (uw >= 0.42 * rng))
+        bull = calm_vol & (z_k <= -1.50) & (rsi7 < 38.0) & ((c > o) | (lw >= 0.42 * rng))
+        bear = calm_vol & (z_k >= 1.50) & (rsi7 > 62.0) & ((c < o) | (uw >= 0.42 * rng))
         return _sig(bull, bear)
 
     if strategy_key in ("INN_EHLERS_5M", "INN_EHLERS_3M"):

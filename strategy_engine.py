@@ -1090,15 +1090,15 @@ def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | No
         lw = np.minimum(o, c) - l
         uw = h - np.maximum(o, c)
         z20 = (c - sma20) / (std20 + 1e-12)
-        bb_up22 = sma20 + 2.2 * std20
-        bb_lo22 = sma20 - 2.2 * std20
-        calm_htf = (htf_rsi > 35.0) & (htf_rsi < 65.0)
-        flat_ok = (chop >= 52.0) & (adx <= 22.0) & (vol_ratio >= 0.50) & (vol_ratio <= 1.60)
+        bb_up20_mr = sma20 + 2.0 * std20
+        bb_lo20_mr = sma20 - 2.0 * std20
+        calm_htf = (htf_rsi > 30.0) & (htf_rsi < 70.0)
+        flat_ok = (chop >= 48.0) & (adx <= 25.0) & (vol_ratio >= 0.50) & (vol_ratio <= 1.60)
         bull_rev = (c > o) | (lw >= 0.45 * rng)
         bear_rev = (c < o) | (uw >= 0.45 * rng)
         raw = _sig_array(
-            flat_ok & calm_htf & (c < bb_lo22) & (z20 < -2.0) & (rsi14 < 32.0) & bull_rev,
-            flat_ok & calm_htf & (c > bb_up22) & (z20 > 2.0) & (rsi14 > 68.0) & bear_rev,
+            flat_ok & calm_htf & (c < bb_lo20_mr) & (z20 < -1.8) & (rsi14 < 35.0) & bull_rev,
+            flat_ok & calm_htf & (c > bb_up20_mr) & (z20 > 1.8) & (rsi14 > 65.0) & bear_rev,
         )
     elif strategy_key == "CLASSIC_FLAT_1M":
         raw = _sig_array(
@@ -1114,14 +1114,14 @@ def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | No
             (adx >= 22.0) & (htf_trend == -1) & (rsi14 > 35.0) & ((c >= bb_up20 * 0.997) | near_r1 | (rsi14 > 55.0)),
         )
     elif strategy_key in ("CORE_PB_5M", "CORE_PB_15M"):
-        trend_ok = (chop <= 48.0) & (adx >= 23.0) & (vol_ratio >= 0.50) & (vol_ratio <= 2.50)
+        trend_ok = (chop <= 52.0) & (adx >= 20.0) & (vol_ratio >= 0.50) & (vol_ratio <= 2.50)
         raw = _sig_array(
-            trend_ok & (htf_trend == 1) & (c > ind["ema50"]) & (l <= ind["ema21"] + 0.25 * atr14) & (rsi7 < 42.0) & (c > o) & (c > ind["ema8"]),
-            trend_ok & (htf_trend == -1) & (c < ind["ema50"]) & (h >= ind["ema21"] - 0.25 * atr14) & (rsi7 > 58.0) & (c < o) & (c < ind["ema8"]),
+            trend_ok & (htf_trend == 1) & (c > ind["ema50"]) & (l <= ind["ema21"] + 0.25 * atr14) & (rsi7 < 50.0) & (c > o) & (c > ind["ema8"]),
+            trend_ok & (htf_trend == -1) & (c < ind["ema50"]) & (h >= ind["ema21"] - 0.25 * atr14) & (rsi7 > 50.0) & (c < o) & (c < ind["ema8"]),
         )
     elif strategy_key == "KC_RSI_5M":
-        raw = _sig_array((c < ind["kc_lo_20"]) & (rsi14 < 30.0) & (c > o),
-                         (c > ind["kc_up_20"]) & (rsi14 > 70.0) & (c < o))
+        raw = _sig_array((l < ind["kc_lo_20"]) & (rsi14 < 32.0) & (c > o),
+                         (h > ind["kc_up_20"]) & (rsi14 > 68.0) & (c < o))
     elif strategy_key == "STOCH_X_5M":
         k, d = ind["stoch_k"], ind["stoch_d"]
         raw = _sig_array((k < 20.0) & (k > d) & (_prev(k) <= _prev(d)) & (c > o),
@@ -1177,13 +1177,13 @@ def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | No
         else:
             raw = np.zeros(n, dtype=np.int8)
     elif strategy_key in ("CRSI_5M", "CRSI_1M"):
-        raw = _sig_array((ind["crsi"] < 10.0) & (c > o), (ind["crsi"] > 90.0) & (c < o))
+        raw = _sig_array((ind["crsi"] < 15.0) & (c > o), (ind["crsi"] > 85.0) & (c < o))
     elif strategy_key in ("VALUE_CH_5M", "VALUE_CH_1M"):
         raw = _sig_array((ind["vc_l"] <= -8.0) & (ind["vc_c"] <= -6.0), (ind["vc_h"] >= 8.0) & (ind["vc_c"] >= 6.0))
     elif strategy_key in ("OSC_CONS_5M", "OSC_CONS_3M"):
         k, d = ind["stoch_k"], ind["stoch_d"]
-        raw = _sig_array((~ind["sqz_on"]) & (c < bb_lo20) & (rsi7 < 25.0) & (k < 25.0) & (k > d) & (_prev(k) <= _prev(d)),
-                         (~ind["sqz_on"]) & (c > bb_up20) & (rsi7 > 75.0) & (k > 75.0) & (k < d) & (_prev(k) >= _prev(d)))
+        raw = _sig_array((~ind["sqz_on"]) & (c < bb_lo20) & (rsi7 < 30.0) & (k < 30.0) & (k > d) & (_prev(k) <= _prev(d)),
+                         (~ind["sqz_on"]) & (c > bb_up20) & (rsi7 > 70.0) & (k > 70.0) & (k < d) & (_prev(k) >= _prev(d)))
     elif strategy_key in ("BB_KC_REV_5M", "BB_KC_REV_15M"):
         calm = (htf_rsi > 38.0) & (htf_rsi < 62.0)
         raw = _sig_array(calm & (c < sma20 - 2.5 * std20) & (c < ind["kc_lo_20"]) & (ind["z30"] < -2.3),
@@ -1201,8 +1201,8 @@ def evaluate_strategy_series(df: pd.DataFrame, strategy_key: str, ind: dict | No
         r = pd.Series((c < o).astype(int)).rolling(4).sum().to_numpy() == 4
         raw = _sig_array(r & (c < bb_lo20) & (rsi7 < 20.0), g & (c > bb_up20) & (rsi7 > 80.0))
     elif strategy_key in ("STARC_5M", "STARC_15M"):
-        raw = _sig_array((l < ind["sma6"] - 2.0 * atr14) & (c > ind["sma6"] - 2.0 * atr14) & (c > o) & (rsi14 < 38.0),
-                         (h > ind["sma6"] + 2.0 * atr14) & (c < ind["sma6"] + 2.0 * atr14) & (c < o) & (rsi14 > 62.0))
+        raw = _sig_array((l < ind["sma6"] - 1.8 * atr14) & (c > ind["sma6"] - 1.8 * atr14) & (c > o) & (rsi14 < 40.0),
+                         (h > ind["sma6"] + 1.8 * atr14) & (c < ind["sma6"] + 1.8 * atr14) & (c < o) & (rsi14 > 60.0))
     elif strategy_key == "LINREG_5M":
         flat_ch = np.abs(ind["lr_slope"]) < 2.5
         raw = _sig_array(flat_ch & (ind["lr_z"] < -2.0) & (rsi14 < 38.0) & (c > o), flat_ch & (ind["lr_z"] > 2.0) & (rsi14 > 62.0) & (c < o))

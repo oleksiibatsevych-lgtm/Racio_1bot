@@ -73,10 +73,10 @@ def calculate_indicators(df):
     df["adx"] = dx.ewm(alpha=1 / 14, min_periods=14, adjust=False).mean()
 
     conditions = {
-        "REV_RSI14": (df["rsi14"] < 20, df["rsi14"] > 80),
-        "REV_BB3": ((df["close"] < df["bb_lower"]) & (df["rsi14"] < 30),
-                    (df["close"] > df["bb_upper"]) & (df["rsi14"] > 70)),
-        "REV_RSI7": (df["rsi7"] < 15, df["rsi7"] > 85),
+        "REV_RSI14": (df["rsi14"] < 25, df["rsi14"] > 75),
+        "REV_BB3": ((df["close"] < df["bb_lower"]) & (df["rsi14"] < 35),
+                    (df["close"] > df["bb_upper"]) & (df["rsi14"] > 65)),
+        "REV_RSI7": (df["rsi7"] < 20, df["rsi7"] > 80),
     }
     for name, (call, put) in conditions.items():
         df[name] = np.where(call, 1, np.where(put, -1, 0))

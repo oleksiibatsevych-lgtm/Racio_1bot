@@ -487,6 +487,19 @@ def _invalidate_rt_cache():
         _RT_SETTINGS_TS = 0.0
 
 
+# Auto-invalidate runtime settings cache on every DB setting write
+_orig_set_bot_setting = database.set_bot_setting
+
+
+def _cached_set_bot_setting(key, value):
+    res = _orig_set_bot_setting(key, value)
+    _invalidate_rt_cache()
+    return res
+
+
+database.set_bot_setting = _cached_set_bot_setting
+
+
 def _get_runtime_settings():
     global _RT_SETTINGS_CACHE, _RT_SETTINGS_TS
     now_ts = time.monotonic()
@@ -3565,7 +3578,7 @@ def _apply_v26_live_whitelist():
     """Одноразово застосовує готовий список V26 (89 схвалених + граничні кандидати),
     вимикає й приховує решту стратегій та вмикає approved_only=1."""
     try:
-        if database.get_bot_setting("live_v28_5_applied") == "1":
+        if database.get_bot_setting("live_v28_6_applied") == "1":
             return
         wl_path = Path(__file__).resolve().parent / "live_v26_whitelist.json"
         if not wl_path.exists():
@@ -3597,7 +3610,7 @@ def _apply_v26_live_whitelist():
         }, ensure_ascii=False))
         database.set_bot_setting("approved_only", "1")
         save_strategies_config(wl_cfg_snap)
-        database.set_bot_setting("live_v28_5_applied", "1")
+        database.set_bot_setting("live_v28_6_applied", "1")
         global _HS_COMBOS_CACHE
         with _CFG_LOCK:
             _HS_COMBOS_CACHE = {str(x) for x in (wl.get("high_streak_combos") or [])}

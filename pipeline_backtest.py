@@ -1279,6 +1279,74 @@ def _merge_pair_sels(sels: list[dict], bt_tier: str, wf_mode: bool) -> dict:
     }
 
 
+
+def _simulate_xpr_from_c5(
+    c5_map: dict[str, pd.Series],
+    status: dict,
+    disabled: dict[str, set[str]],
+    cfg: dict,
+    wf_exp_grid: bool = True,
+) -> list[dict]:
+    """Легкий крос-парний прогін XPR_* для потокового режиму (лише close 5m, ~6 МБ RAM)."""
+    active_xpr = [k for k in XPR_META if status.get(k, False)]
+    if not active_xpr or len(c5_map) < 6:
+        return []
+    x_all = compute_cross_signals(c5_map)
+    trades: list[dict] = []
+    for pair, x_sigs in x_all.items():
+        s = c5_map.get(pair)
+        if s is None or len(s) < 250 or not x_sigs:
+            continue
+        p_dis = disabled.get(pair, set())
+        closes = s.to_numpy(dtype=float)
+        ends = _sec(s.index) + 300
+        idx_map = {int(ts): i for i, ts in enumerate(ends)}
+        for key in active_xpr:
+            if key in p_dis:
+                continue
+            arr = x_sigs.get(key)
+            if arr is None or len(arr) != len(closes):
+                continue
+            sig_arr = np.asarray(arr, dtype=np.int8)
+            next_free = -1
+            tf_min = 5
+            base_exp = min(int(get_strategy_expiration({"strategy": key, "tf_minutes": tf_min})), MAX_EXP_MIN)
+            grid = _exp_grid_for_tf(tf_min, base_exp) if wf_exp_grid else (base_exp,)
+            nz = np.flatnonzero(sig_arr[200:]) + 200
+            for i in nz.tolist():
+                t = int(ends[i])
+                if t < next_free:
+                    continue
+                sig_val = int(sig_arr[i])
+                if sig_val == 0:
+                    continue
+                sig_str = "CALL" if sig_val > 0 else "PUT"
+                entry_p = float(closes[i])
+                ex_main = idx_map.get(t + base_exp * 60)
+                if ex_main is None:
+                    continue
+                win_main = _outcome(sig_str, entry_p, float(closes[ex_main]))
+                exp_map = {base_exp: win_main}
+                for e in grid:
+                    if e == base_exp:
+                        continue
+                    ex_i = idx_map.get(t + e * 60)
+                    if ex_i is not None:
+                        exp_map[e] = _outcome(sig_str, entry_p, float(closes[ex_i]))
+                next_free = t + base_exp * 60
+                trades.append({
+                    "t": t, "pair": pair, "strategy": key, "tf": "5m",
+                    "signal": sig_str, "exp": base_exp, "dyn_exp": base_exp,
+                    "htf_regime": "UNKNOWN",
+                    "exp_map": exp_map,
+                    "win": win_main,
+                    "win_ideal": win_main,
+                    "win_dyn": win_main,
+                    "win_fix": win_main,
+                })
+    return trades
+
+
 def _accum_manual_stats(stats: dict, trades: list[dict], agg_db: dict[tuple[str, str], list[int]]):
     days_set = stats["days_set"]
     by_exp = stats["by_exp"]
@@ -1339,6 +1407,8 @@ def run(job: dict, loader=load_1m, progress=lambda _msg: None) -> dict:
             "wins": 0, "total": 0, "ideal_wins": 0, "ideal_total": 0,
             "by_exp": {}, "days_set": set(),
         }
+        c5_map: dict[str, pd.Series] = {}
+        want_xpr = any(status.get(k, False) for k in XPR_META)
         n_loaded = 0
         for n, pair in enumerate(pairs, 1):
             progress(f"потоково {n}/{len(pairs)}: {pair}")
@@ -1348,6 +1418,8 @@ def run(job: dict, loader=load_1m, progress=lambda _msg: None) -> dict:
             sources.add(source)
             n_loaded += 1
             ds = PairData(pair, df, status, disabled.get(pair, ()), raw_mode=True, mtf_cp=mtf_cp)
+            if want_xpr and ds.close5_series is not None:
+                c5_map[pair] = ds.close5_series.astype("float32").copy()
             del df
             total_raw += int(getattr(ds, "raw_bars", 0))
             total_flat += int(getattr(ds, "flat_bars", 0))
@@ -1361,6 +1433,17 @@ def run(job: dict, loader=load_1m, progress=lambda _msg: None) -> dict:
             gc.collect()
         if n_loaded == 0:
             return {"ok": False, "error": "Не вдалося отримати 1-хвилинну історію. Перевірте, що встановлено dukascopy-python і є доступ до мережі."}
+        if want_xpr and len(c5_map) >= 6:
+            progress("крос-парний бектест XPR_* (5m close, ~6 МБ RAM)...")
+            x_trades = _simulate_xpr_from_c5(c5_map, status, disabled, cfg, wf_exp_grid=wf_mode)
+            c5_map.clear()
+            if x_trades:
+                _accum_manual_stats(manual_stats, x_trades, agg_db)
+                pair_sels.append(select_segments(x_trades, cfg["payout"], wf_mode=wf_mode, bt_tier=bt_tier))
+            del x_trades
+            gc.collect()
+        else:
+            c5_map.clear()
         progress("згортання статистики та формування звіту...")
         manual_stats["market_days"] = len(manual_stats.pop("days_set")) or 1
         manual_stats["by_exp"] = {k: tuple(v) for k, v in manual_stats["by_exp"].items()}
