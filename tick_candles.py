@@ -12,21 +12,47 @@ MAX_FILL_GAP_MIN = 10
 
 _lock = threading.Lock()
 _bars = {}
+_pending_spike = {}  # symbol -> (price, ts)
 
 
-def add_tick(symbol: str, price: float, ts_ms=None):
+def _is_spike(d: OrderedDict, p: float) -> bool:
+    """Відсіює одиночний кривий тік/простріл спреду (Finnhub WS), зберігаючи реальні тіні."""
+    if len(d) < 5:
+        return False
+    recent = list(d.values())[-20:]
+    last_close = recent[-1][3]
+    if last_close <= 0:
+        return False
+    ranges = sorted(max(0.0, b[1] - b[2]) for b in recent)
+    med_rng = ranges[len(ranges) // 2]
+    # Допускаємо нормальні рухи всередині свічки; поріг = max(3.5 * медіани діапазону, 0.04% ціни)
+    max_jump = max(med_rng * 3.5, last_close * 0.0004)
+    return abs(p - last_close) > max_jump
+
+
+def add_tick(symbol: str, price: float, ts_ms=None) -> bool:
     if not symbol or price is None:
-        return
+        return False
     try:
         p = float(price)
     except (TypeError, ValueError):
-        return
+        return False
     if p <= 0:
-        return
+        return False
     ts = (float(ts_ms) / 1000.0) if ts_ms is not None else time.time()
     key = int(ts // 60)
     with _lock:
         d = _bars.setdefault(symbol, OrderedDict())
+        if _is_spike(d, p):
+            pend = _pending_spike.get(symbol)
+            # Якщо 2-й тік поспіль підтверджує новий рівень (поряд із попереднім викидом) — це реальний рух!
+            if pend is not None and (ts - pend[1]) <= 15.0 and abs(p - pend[0]) <= abs(pend[0]) * 0.0003:
+                _pending_spike.pop(symbol, None)
+            else:
+                _pending_spike[symbol] = (p, ts)
+                return False
+        else:
+            _pending_spike.pop(symbol, None)
         bar = d.get(key)
         if bar is None:
             prev_last_key = next(reversed(d.keys())) if d else None
@@ -43,6 +69,7 @@ def add_tick(symbol: str, price: float, ts_ms=None):
                 bar[2] = p
             bar[3] = p
             bar[4] += 1
+        return True
 
 
 def _minute_to_dt(key: int) -> datetime:

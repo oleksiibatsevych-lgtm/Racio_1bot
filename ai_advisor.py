@@ -55,9 +55,9 @@ def classify_error(e: Exception) -> tuple:
     if "ResourceExhausted" in name or "429" in text or "quota" in low or "rate limit" in low:
         m = re.search(r"retry in ([\d.]+)s", low)
         wait = int(float(m.group(1))) + 1 if m else 60
-        return "quota", "ліміт запитів Gemini (429)", max(30, min(wait, 600))
+        return "quota", "ліміт запитів Gemini", max(20, min(wait, 180))
     if "NotFound" in name or "404" in text or "is not found" in low:
-        return "notfound", "модель недоступна (404)", 3600
+        return "notfound", "модель тимчасово недоступна", 300
     if "PermissionDenied" in name or "Unauthenticated" in name or "API key" in text or "403" in text or "401" in text:
         return "auth", "проблема з API-ключем (401/403)", 600
     if "DeadlineExceeded" in name or "timeout" in low or "timed out" in low:
@@ -153,7 +153,7 @@ class AIAdvisor:
         if self.api_key and (HAS_NEW_GENAI or HAS_LEGACY_GENAI):
             for model_name in self.get_available_models():
                 if self._cooldown.get(model_name, 0) > time.time():
-                    reasons.append(f"{model_name}: охолодження")
+                    reasons.append("ліміт запитів")
                     continue
                 try:
                     if HAS_NEW_GENAI and self._client is not None:
@@ -196,7 +196,7 @@ class AIAdvisor:
         img_part = genai_types.Part.from_bytes(data=img_bytes, mime_type=mime_type)
         for model_name in self.get_available_models():
             if self._cooldown.get(model_name, 0) > time.time():
-                reasons.append(f"{model_name}: охолодження")
+                reasons.append("ліміт запитів")
                 continue
             try:
                 cfg_kwargs = {"max_output_tokens": max_tokens}

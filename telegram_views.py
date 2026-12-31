@@ -210,38 +210,81 @@ def signal_card(pair, cand, entry, now, tz_name: str = "Europe/Kyiv", risk_amoun
     sess_txt = localized_session_name(cand.get("bar_end") or now)
 
     early_tag = " · ⚡ <b>S/R РАННІЙ ВХІД</b>" if cand.get("early_sr") else ""
+    def _human_rsi(val):
+        try:
+            r = float(val)
+        except (TypeError, ValueError):
+            return ""
+        if r < 30:
+            return "перепродана"
+        if r <= 42:
+            return "ціна ближче до низу"
+        if r <= 57:
+            return "середина"
+        if r <= 70:
+            return "ціна ближче до верху"
+        return "перекуплена"
+
+    def _human_sr_line(sr_note, tf_str):
+        import re as _re
+        if not sr_note:
+            return ""
+        s_raw = str(sr_note)
+        low = s_raw.lower()
+        target = "підтримки" if ("підтр" in low or "support" in low) else ("опору" if ("опір" in low or "опор" in low or "resist" in low) else "підтримки")
+        m_tf = _re.search(r"(\d+)", str(tf_str or "5"))
+        tf_min = int(m_tf.group(1)) if m_tf else 5
+        m_atr = _re.search(r"([0-9]+(?:\.[0-9]+)?)\s*atr", low)
+        if m_atr:
+            atr_d = float(m_atr.group(1))
+            mins = max(1, int(round(atr_d * tf_min)))
+            if mins <= 2:
+                return f"📐 До {target}: <b>~1–2 хв ходу</b>"
+            return f"📐 До {target}: <b>~{mins} хв ходу</b>"
+        return f"📐 Ближче до <b>{target}</b>"
+
+    def _human_market(chop_v, adx_v):
+        tags = []
+        if chop_v is not None:
+            cv = float(chop_v)
+            if cv >= 61.8:
+                tags.append("боковик")
+            elif cv >= 38.2:
+                tags.append("змішаний рух")
+            else:
+                tags.append("чистий рух")
+        if adx_v is not None:
+            av = float(adx_v)
+            if av < 18:
+                tags.append("слабкий тренд")
+            elif av <= 25:
+                tags.append("помірний тренд")
+            else:
+                tags.append("сильний тренд")
+        return " · ".join(tags) if tags else "звичайний"
+
     parts = [
         f"<code>{html.escape(clean_pair)}</code> · <b>{direction}</b>{early_tag}",
-        f"⏳ <b>ЕКСПІРАЦІЯ: {exp} ХВИЛИН</b>",
-        f"👉 {big_digits(exp)} <b>ХВ</b>",
-        f"🕒 До <b>{expires_local:%H:%M} {html.escape(tz_label)}</b> ({expires_utc:%H:%M} UTC) · {exp_mode_label}",
-        f"{conf_ico} Рейтинг: <b>{conf_pct}% ({conf_label})</b> [{conf_bar}]",
+        f"⏳ <b>{exp} хв</b> · до <b>{expires_local:%H:%M} {html.escape(tz_label)}</b> ({exp_mode_label})",
+        f"{conf_ico} Рейтинг: <b>{conf_label} ({conf_pct}%)</b>",
     ]
 
-    rsi_part = f" · RSI: {float(cand['rsi']):.1f}" if cand.get("rsi") is not None else ""
+    rsi_h = _human_rsi(cand.get("rsi"))
+    rsi_part = f" · {rsi_h}" if rsi_h else ""
     parts.append(f"📍 Вхід: <b>{price_fmt}</b>{rsi_part}")
-    parts.append(f"🌐 Сесія: {html.escape(sess_txt)}")
+
+    sr_line = _human_sr_line(cand.get("sr_note"), tf)
+    if sr_line:
+        parts.append(sr_line)
+
+    parts.append(f"📊 Ринок: <b>{_human_market(cand.get('chop'), cand.get('adx'))}</b>")
 
     agreeing = cand.get("agreeing_strategies") or []
     opposing = cand.get("opposing_strategies") or []
     if len(agreeing) > 1 or opposing:
-        parts.append(f"🧩 Збіг сигналів: <b>{len(agreeing)} за</b> · {len(opposing)} проти")
-
-    if cand.get("sr_note"):
-        parts.append(f"📐 Рівень: <b>{html.escape(str(cand['sr_note']))}</b>")
-
-    metrics = []
-    if cand.get("chop") is not None:
-        metrics.append(f"CHOP {float(cand['chop']):.1f}")
-    if cand.get("adx") is not None:
-        metrics.append(f"ADX {float(cand['adx']):.1f}")
-    metrics.append(f"ТФ {html.escape(str(tf))}")
-    if cand.get("feed_tag"):
-        metrics.append(html.escape(str(cand["feed_tag"])))
-    parts.append(f"📊 Ринок: {' | '.join(metrics)}")
-    if cand.get("preset_label"):
-        _em = str(cand.get("exp_mode") or "FIX").upper()
-        parts.append(f"🎛 Режим: <b>{html.escape(str(cand['preset_label']))}</b> · {_em} ({exp} хв)")
+        parts.append(f"🌐 {html.escape(sess_txt)} · <b>{len(agreeing)} за</b> / {len(opposing)} проти")
+    else:
+        parts.append(f"🌐 {html.escape(sess_txt)}")
     return "\n".join(parts)
 
 
@@ -266,7 +309,7 @@ def settlement_text(result, exit_price, pips, pair: str | None = None, entry_pri
     return f"🏁 <b>{icon} {html.escape(str(result))}</b> · Вихід: {price_str} · пункти: <b>{pts_str} пт</b> ({pts / 10.0:+.1f} піпс)"
 
 
-def stats_text(rows, period, auto_disabled_global=None, payout: float = PAYOUT, wr_threshold: float = AUTO_DISABLE_WR_THRESHOLD):
+def stats_text(rows, period, auto_disabled_global=None, payout: float = PAYOUT, wr_threshold: float = AUTO_DISABLE_WR_THRESHOLD, paused_pairs=None):
     disabled_set = set(auto_disabled_global or ())
     decisive = [r for r in rows if r.get("status") == "CLOSED" and r.get("result") in ("WIN", "LOSS")]
     total = len(decisive)
@@ -299,9 +342,11 @@ def stats_text(rows, period, auto_disabled_global=None, payout: float = PAYOUT, 
         lines.append("\n<b>🏆 Топ-5 пар</b>")
         for wr, pw, pn, p in ranked_pairs[:5]:
             lines.append(f"  {wr_badge(pw, pn, payout, wr_threshold)} <b>{html.escape(p)}</b> — <b>{wr * 100:.1f}%</b> ({pw}✅/{pn - pw}❌)")
-        lines.append("\n<b>⚠️ Низ-5 пар</b>")
-        for wr, pw, pn, p in ranked_pairs[-5:]:
-            lines.append(f"  {wr_badge(pw, pn, payout, wr_threshold)} <b>{html.escape(p)}</b> — <b>{wr * 100:.1f}%</b> ({pw}✅/{pn - pw}❌)")
+        _paused = sorted({str(p) for p in (paused_pairs or ()) if p})
+        if _paused:
+            lines.append(f"\n<b>⏸ На паузі зараз ({len(_paused)}):</b> {', '.join(html.escape(p) for p in _paused)}")
+        else:
+            lines.append("\n<i>⏸ Пар на паузі зараз немає.</i>")
     return "\n".join(lines)
 
 
@@ -452,95 +497,46 @@ def pair_radar_text(diag: dict, news_status: tuple[bool, str], upcoming_news: li
         light = "⚪ ОЧІКУВАННЯ (середина)"
         action_line = "👉 <b>Дія:</b> Зараз чекаємо — хорошої точки входу ще немає."
 
-    feed_part = f" ({html.escape(feed_tag)})" if feed_tag else ""
     lines = [
-        f"🔍 <b>Радар {html.escape(pair)}</b> · {light}",
-        action_line,
-        f"💲 Ціна: <b>{p_str}</b>{feed_part} · Сесія: <b>{html.escape(sess_disp)}</b>",
-        f"🧭 <b>Ринок:</b> {regime_desc}, {vol_desc}{rsi_note} · Новини: {news_line}",
-        f"   <i>Старший напрямок: 15 хв {diag.get('trend_15m', '—')} | 1 год {diag.get('trend_60m', '—')}</i>",
-        f"⚙️ Стратегій у роботі: <b>{diag['checked']}</b> (глоб.вимк: {diag['off_global']}, пара: {diag['off_pair']}, пауза: {diag.get('muted', 0)}, сесія: {diag.get('off_session', 0)})",
+        f"📐 <b>{html.escape(pair)}</b> · {light}",
     ]
+    if news_bad:
+        lines.append("👉 Зараз новини — краще зачекати.")
     if sr_plan and sr_plan.get("ok"):
-        def _lvl_str(item):
-            if not item:
-                return "—"
-            tags = ",".join(item.get("tags", [])[:2])
-            return f"<b>{format_price(item['price'], pair)}</b> ({html.escape(tags)} · x{item['touches']})"
-        lines.append("\n📐 <b>Рівні підтримки та опору (S/R):</b>")
-        lines.append(f"  🔹 Локальні (M5/M15): Підтр. {_lvl_str(sr_plan.get('local_support'))} | Опір {_lvl_str(sr_plan.get('local_resistance'))}")
-        lines.append(f"  🔸 Глобальні (H1/PDH): Підтр. {_lvl_str(sr_plan.get('global_support'))} | Опір {_lvl_str(sr_plan.get('global_resistance'))}")
+        def _lvl_p(item):
+            return f"<b>{format_price(item['price'], pair)}</b>" if item else "—"
+        lines.append(f"🔹 Близькі: підтр. {_lvl_p(sr_plan.get('local_support'))} · опір {_lvl_p(sr_plan.get('local_resistance'))}")
+        lines.append(f"🔸 Головні: підтр. {_lvl_p(sr_plan.get('global_support'))} · опір {_lvl_p(sr_plan.get('global_resistance'))}")
         pos_pct = sr_plan.get("channel_pos_pct")
-        room_atr = sr_plan.get("room_atr")
+        room_lbl = (sr_plan or {}).get("room_label", "")
         if pos_pct is not None:
             slots = 10
             idx = max(0, min(slots - 1, int(round(pos_pct / 100.0 * (slots - 1)))))
             gauge = "━" * idx + "●" + "━" * (slots - 1 - idx)
-            room_lbl = (sr_plan or {}).get("room_label", "")
-            room_txt = f" · Вільно: <b>{room_atr:.1f} ATR</b> ({room_lbl})" if room_atr is not None else ""
-            lines.append(f"  📏 Канал: Підтр. [{gauge}] Опір (<b>{pos_pct:.0f}%</b>){room_txt}")
-        scope_ua = "Глобальний рівень" if sr_plan.get("recommended_scope") == "GLOBAL" else "Локальний рівень"
+            pos_ua = "біля підтримки" if pos_pct <= 30 else ("біля опору" if pos_pct >= 70 else "середина")
+            extra_lbl = f" · {room_lbl}" if room_lbl else ""
+            lines.append(f"📏 [{gauge}] {pos_ua}{extra_lbl}")
         if rec_dir in ("CALL", "PUT") and rec_price is not None:
-            lines.append(f"🎯 <b>Торговий план ({scope_ua}):</b> {_dir_label_ua(rec_dir)}\n  📍 Орієнтир входу: <b>{format_price(rec_price, pair)}</b>\n  ⏳ <b>ЕКСПІРАЦІЯ: {rec_exp} ХВ</b>\n  <i>{html.escape(sr_plan.get('setup_desc', ''))}</i>")
+            lines.append(f"\n🎯 <b>План:</b> {_dir_label_ua(rec_dir)} від <b>{format_price(rec_price, pair)}</b> · <b>{rec_exp} хв</b>")
         else:
-            lines.append(f"⏳ <b>Сценарій:</b> {html.escape(sr_plan.get('setup_desc', 'Очікування підходу до рівня'))}")
+            lines.append("\n🎯 <b>Сценарій:</b>")
             if sr_plan.get("call_target"):
                 ct = sr_plan["call_target"]
-                lines.append(f"  🟢 ВГОРУ (CALL ↑) від <b>{format_price(ct['price'], pair)}</b> · Експ. <b>{ct['exp']} ХВ</b>")
+                lines.append(f"🟢 CALL від <b>{format_price(ct['price'], pair)}</b> · <b>{ct['exp']} хв</b>")
             if sr_plan.get("put_target"):
                 pt = sr_plan["put_target"]
-                lines.append(f"  🔴 ВНИЗ (PUT ↓) від <b>{format_price(pt['price'], pair)}</b> · Експ. <b>{pt['exp']} ХВ</b>")
-
-    app_set = set(approved_strats or [])
-    bexp_map = best_exp_min or {}
-    def _fmt_radar_s(s):
-        mark = "⭐ " if s in app_set else ""
-        ex = bexp_map.get(f"{pair}|{s}")
-        ex_s = f" ({int(ex)}хв)" if ex else ""
-        return f"{mark}{html.escape(_human_strat_name(s))}{ex_s}"
-    if signal_preview:
-        cs = signal_preview.get("call_strats") or []
-        ps = signal_preview.get("put_strats") or []
-        nn = signal_preview.get("near_notes") or []
-        if cs or ps or nn:
-            lines.append("\n📡 <b>Хто підтверджує зараз:</b>")
-            if cs:
-                cs_names = ", ".join(_fmt_radar_s(s) for s in cs[:4])
-                lines.append(f"  🟢 За ВГОРУ (CALL ↑) ({len(cs)}): {cs_names}")
-            if ps:
-                ps_names = ", ".join(_fmt_radar_s(s) for s in ps[:4])
-                lines.append(f"  🔴 За ВНИЗ (PUT ↓) ({len(ps)}): {ps_names}")
-            if nn:
-                lines.append(f"  ⚡ Зона: {html.escape(' · '.join(nn))}")
-        else:
-            lines.append("\n📡 <b>Хто підтверджує зараз:</b> індикатори ще чекають точку входу.")
-    if app_set:
-        app_show = ", ".join(_fmt_radar_s(s) for s in list(approved_strats)[:8])
-        extra = f" +{len(app_set) - 8}" if len(app_set) > 8 else ""
-        lines.append(f"\n🎯 <b>Пройшли відбір по {html.escape(pair)} ({len(app_set)}):</b> {app_show}{extra}")
-
-    if upcoming_news:
-        tz_label, tz_obj = get_tz_info(tz_name)
-        lines.append(f"\n<b>🗓 Найближчі події (High · {html.escape(tz_label)}):</b>")
-        for ev in upcoming_news[:3]:
-            ev_local = utc_datetime(ev["dt"]).astimezone(tz_obj)
-            lines.append(f"  • {ev_local:%H:%M} {html.escape(tz_label)} ({ev['country']}): {html.escape(ev['title'])}")
+                lines.append(f"🔴 PUT від <b>{format_price(pt['price'], pair)}</b> · <b>{pt['exp']} хв</b>")
+    else:
+        lines.append(action_line)
     if live_rows:
         lw, lt = sum(int(r.get("wins") or 0) for r in live_rows), sum(int(r.get("total") or 0) for r in live_rows)
         if lt:
-            lines.append(f"\n📈 <b>Жива статистика пари:</b> {wr_badge(lw, lt, payout, wr_threshold)} {lw / lt * 100:.1f}% ({lw}✅/{lt - lw}❌)")
-    if bt_rows:
-        top_bt = sorted(
-            bt_rows,
-            key=lambda r: (int(r.get("total") or 0) >= 10, float(r.get("win_rate") or 0.0), int(r.get("total") or 0)),
-            reverse=True,
-        )[:5]
-        lines.append("\n<b>🧪 Топ стратегій за бектестом:</b>")
-        for r in top_bt:
-            bw, bt = int(r.get("wins") or 0), int(r.get("total") or 0)
-            if bt:
-                sname = _human_strat_name(r["strategy_key"])
-                lines.append(f"  {wr_badge(bw, bt, payout, wr_threshold)} {html.escape(sname)} — {bw / bt * 100:.1f}% ({bw}/{bt})")
+            lines.append(f"\n📈 Живий результат: {wr_badge(lw, lt, payout, wr_threshold)} {lw / lt * 100:.1f}% ({lw}✅/{lt - lw}❌)")
+    if upcoming_news:
+        tz_label, tz_obj = get_tz_info(tz_name)
+        ev = upcoming_news[0]
+        ev_local = utc_datetime(ev["dt"]).astimezone(tz_obj)
+        lines.append(f"🗓 Новина о {ev_local:%H:%M} ({ev['country']}): {html.escape(str(ev['title'])[:48])}")
     return "\n".join(lines)
 
 
@@ -642,4 +638,37 @@ def preset_stats_text(data: dict) -> str:
             if ek in exp_modes:
                 elbl = {"DYN": "Динамічна (DYN)", "FIX": "Фіксована (FIX)", "UNKNOWN": "Не вказано"}.get(ek, ek)
                 lines.append(_fmt_bucket(elbl, exp_modes[ek]))
+    return "\n".join(lines)
+
+
+_SHADOW_LABELS = {
+    "conflict_conc": "⚔️ Конфлікт стратегій",
+    "sr_veto": "🧱 Блок біля рівня (S/R)",
+    "min_confidence": "🎯 Низька впевненість",
+    "meta_ml": "🧠 Meta-ML фільтр",
+}
+
+
+def shadow_stats_text(rows: list, days: int = 14, payout: float = PAYOUT) -> str:
+    be_pct = break_even_pct(payout)
+    lines = [f"👻 <b>Тіньовий лог (останні {int(days)} дн.)</b>"]
+    lines.append("<i>Що відсіяли фільтри, але без надсилання сигналу.</i>")
+    if not rows:
+        lines.append("\nПоки немає заблокованих кандидатів — як тільки фільтр зупинить сигнал, він з’явиться тут.")
+        return "\n".join(lines)
+    lines.append("")
+    for r in rows:
+        reason = str(r.get("reason") or "other")
+        label = _SHADOW_LABELS.get(reason, html.escape(reason))
+        w = int(r.get("wins") or 0)
+        l = int(r.get("losses") or 0)
+        op = int(r.get("open_cnt") or 0)
+        tot = w + l
+        if tot > 0:
+            wr = 100.0 * w / tot
+            verdict = "ріже плюси ⚠️" if wr >= be_pct + 5.0 else ("рятує ✅" if wr < be_pct - 2.0 else "нейтрально")
+            extra = f" · у роботі: {op}" if op else ""
+            lines.append(f"{label}: <b>{wr:.1f}%</b> ({w}✅/{l}❌){extra} — <i>{verdict}</i>")
+        else:
+            lines.append(f"{label}: поки в роботі ({op})")
     return "\n".join(lines)

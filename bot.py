@@ -110,7 +110,7 @@ from telegram_views import (
     strategy_ranks_text,
     strategy_stat_text,
     time_stats_text,
-    preset_stats_text,
+    preset_stats_text, shadow_stats_text,
     wr_line,
 )
 from trading_sessions import SUPPORTED_TIMEZONES, next_daily_report, period_start, session_allowed, session_name, utc_datetime
@@ -939,14 +939,41 @@ def _recover_pending_timers():
         logger.debug("ignored exception", exc_info=True)
 
 
+_SHADOW_DEDUP = {}
+
+
+def _log_shadow(pair_name: str, ticker_finnhub: str, cand: dict, reason: str, live_price=None):
+    try:
+        strat = str(cand.get("strategy") or "")
+        key = (str(pair_name), strat, str(reason))
+        now_t = time.time()
+        last_t = _SHADOW_DEDUP.get(key, 0.0)
+        if now_t - last_t < 180.0:
+            return
+        _SHADOW_DEDUP[key] = now_t
+        if len(_SHADOW_DEDUP) > 500:
+            _SHADOW_DEDUP.clear()
+        entry_p = float(live_price or cand.get("current_price") or 0.0)
+        if entry_p <= 0:
+            return
+        exp_m = int(get_strategy_expiration(cand) or 5)
+        database.add_shadow_signal(pair_name, ticker_finnhub, strat, str(cand.get("signal") or "CALL"), entry_p, exp_m, reason, ts_open=now_t)
+    except Exception:
+        logger.debug("shadow log skipped", exc_info=True)
+
+
 def start_background_checker():
     def loop():
+        _tick_n = 0
         while True:
             try:
                 for row in database.get_pending_signals():
                     expiry = parse_dt(row["expires_at"]) if row.get("expires_at") else parse_dt(row["timestamp_str"]) + timedelta(minutes=row["expiration_mins"])
                     if get_utc_now() >= expiry:
                         process_signal_expiration(row["id"])
+                _tick_n += 1
+                if _tick_n % 3 == 0:
+                    database.close_due_shadow_signals(get_price_at)
             except Exception:
                 logger.debug("ignored exception", exc_info=True)
             time.sleep(20)
@@ -973,7 +1000,7 @@ def start_auto_scanner_loop():
                     except Exception:
                         _now_loc = datetime.now(ZoneInfo("Europe/Kyiv"))
                     _is_weekend = _now_loc.weekday() >= 5
-                    _is_night = (_now_loc.hour, _now_loc.minute) >= (22, 30) or (_now_loc.hour, _now_loc.minute) < (9, 0)
+                    _is_night = (_now_loc.hour, _now_loc.minute) >= (22, 30) or (_now_loc.hour, _now_loc.minute) < (8, 0)
                     if _is_weekend or (_sched_mode == "day_window" and _is_night) or (_sched_mode == "active_sessions" and session_name(get_utc_now()) not in ("London", "Overlap", "NY")):
                         time.sleep(max(1.0, (60.0 + float(_get_runtime_settings().get("autoscan_offset_sec", 1))) - (time.time() % 60)))
                         continue
@@ -1202,14 +1229,14 @@ def journal_ramp_keyboard(cur_bal: float = 0.0, has_active: bool = False, plans:
     ])
     if p_list or has_active:
         rows.append([
-            InlineKeyboardButton("📊 Статистика розгону", callback_data="jrn|ramp_stats"),
+            InlineKeyboardButton("📊 Розгін", callback_data="jrn|ramp_stats"),
             InlineKeyboardButton(f"➕ Новий ({_cp})", callback_data=f"jrn|ramp_cur|{_cp}"),
         ])
     rows.append([
         InlineKeyboardButton("⚔️ Бот vs Я", callback_data="jrn|bvm"),
         InlineKeyboardButton("🟩 Дисципліна", callback_data="jrn|heatmap"),
     ])
-    rows.append([InlineKeyboardButton("🧠 ШІ-аудит розгону", callback_data="v20|ai_audit")])
+    rows.append([InlineKeyboardButton("🧠 ШІ-аудит", callback_data="v20|ai_audit")])
     rows += [
         [InlineKeyboardButton("✏️ Свій розрахунок (сума / ціль / дні)", callback_data="jrn|ramp_custom")],
         [InlineKeyboardButton("100 → 500 (14д)", callback_data="jrn|ramp_p|100|500|14"), InlineKeyboardButton("500 → 2 500 (14д)", callback_data="jrn|ramp_p|500|2500|14")],
@@ -1455,6 +1482,7 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
             rt = _get_runtime_settings()
             if rt["conflict_mode"] == "CONC" and cand.get("opposing_strategies"):
                 if float(cand.get("confluence_score") or 0.0) < rt["confluence_threshold"] + 0.5:
+                    _log_shadow(pair_name, ticker_finnhub, cand, "conflict_conc", live)
                     return False, "Конфлікт: є зустрічні стратегії без достатнього запасу"
 
             if rt["sr_filter"] and frames is not None and frames.get("5m") is not None:
@@ -1467,6 +1495,7 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
                     logger.warning(f"S/R live-фільтр пропущено: {e}")
                     sr_ok, sr_note = True, ""
                 if not sr_ok:
+                    _log_shadow(pair_name, ticker_finnhub, cand, "sr_veto", live)
                     return False, sr_note
                 if sr_note:
                     cand["sr_note"] = sr_note
@@ -1475,12 +1504,14 @@ def process_candidate(chat_id, pair_name, ticker_finnhub, cand, frames=None, aut
             if min_conf > 0:
                 conf_pct, conf_label, _ = compute_signal_confidence(cand, payout=rt["payout"])
                 if auto_mode and conf_pct < min_conf:
+                    _log_shadow(pair_name, ticker_finnhub, cand, "min_confidence", live)
                     return False, f"Низька впевненість ({conf_pct}% < {min_conf}%)"
 
             meta_filter.enabled = rt["meta_ml"]
             if rt["meta_ml"]:
                 ml_ok, ml_prob, ml_reason = meta_filter.evaluate(cand, now.hour, 1.0 / (1.0 + max(0.01, float(rt["payout"]))))
                 if not ml_ok:
+                    _log_shadow(pair_name, ticker_finnhub, cand, "meta_ml", live)
                     return False, ml_reason
                 if ml_prob is not None:
                     cand["ml_prob"] = round(ml_prob, 3)
@@ -1728,7 +1759,7 @@ def inline_main_keyboard(chat_id):
         [InlineKeyboardButton("📒 Щоденник", callback_data="jrn|menu"), InlineKeyboardButton("📊 Статистика", callback_data="stats|all")],
         [InlineKeyboardButton("⏳ Активні угоди", callback_data="active_refresh")],
         [InlineKeyboardButton("🎛 Усі налаштування", callback_data="settings|main"), InlineKeyboardButton(f"⚙️ Стратегії ({len(STRATEGIES_META)})", callback_data="cat|MAIN")],
-        [InlineKeyboardButton(auto_lbl, callback_data="autoscan_tog"), InlineKeyboardButton("🗑 Скинути БД (GitHub)", callback_data="db_reset_ask")],
+        [InlineKeyboardButton(auto_lbl, callback_data="autoscan_tog")],
     ])
 
 
@@ -1737,7 +1768,8 @@ def stats_keyboard():
         [InlineKeyboardButton(title, callback_data="stats|" + period) for period, title in PERIODS.items()],
         [InlineKeyboardButton("📋 Матриця Пара×Страт", callback_data="stats_matrix"), InlineKeyboardButton("📊 Рейтинг (% WR)", callback_data="ranks|0")],
         [InlineKeyboardButton("🕒 По годинах (UTC)", callback_data="stats_hours"), InlineKeyboardButton("🎛 По режимах", callback_data="stats_presets")],
-        [InlineKeyboardButton("🧹 Очистити статистику", callback_data="stats_clear_ask"), InlineKeyboardButton("🏠 Меню", callback_data="main_menu")],
+        [InlineKeyboardButton("👻 Тіньовий лог", callback_data="shadow_stats"), InlineKeyboardButton("🧹 Очистити статистику", callback_data="stats_clear_ask")],
+        [InlineKeyboardButton("🏠 Меню", callback_data="main_menu")],
     ])
 
 
@@ -1798,7 +1830,8 @@ def settings_menu_keyboard(rt=None):
         [InlineKeyboardButton(f"🌐 Сесії, Графік і Пауза (±{rt['news_blackout_mins']}хв)", callback_data="settings|filters")],
         [InlineKeyboardButton(f"⚙️ Стратегії ({len(STRATEGIES_META)})", callback_data="cat|MAIN"), InlineKeyboardButton("🎯 По парах", callback_data="pairs")],
         [InlineKeyboardButton("🔀 Увімк / Вимк і черга сигналу", callback_data="settings|toggles")],
-        [InlineKeyboardButton(f"🧠 ШІ: {ai_lbl}", callback_data="tog_ai_mode"), InlineKeyboardButton("⚙️ Система і скидання", callback_data="settings|system")],
+        [InlineKeyboardButton("🌍 Огляд ринку", callback_data="v20|menu"), InlineKeyboardButton(f"🧠 ШІ: {ai_lbl}", callback_data="tog_ai_mode")],
+        [InlineKeyboardButton("⚙️ Система", callback_data="settings|system")],
         [InlineKeyboardButton("🏠 Головне меню", callback_data="main_menu")],
     ])
 
@@ -1858,10 +1891,9 @@ def system_settings_keyboard(rt=None):
     tz_lbl = SUPPORTED_TIMEZONES.get(rt["timezone"], ("Київ",))[0]
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🩺 Діагностика", callback_data="sys|health"), InlineKeyboardButton("🎯 Калібрування", callback_data="sys|calib")],
-        [InlineKeyboardButton("📤 Експорт CSV", callback_data="sys|export"), InlineKeyboardButton("🤖 AI Day Map", callback_data="sys|v20")],
-        [InlineKeyboardButton(f"🕒 Часовий пояс: {tz_lbl}", callback_data="settings|tz")],
-        [InlineKeyboardButton("♻️ Повне очищення бота (скидання)", callback_data="db_reset_ask")],
-        [InlineKeyboardButton("⬅️ Назад до налаштувань", callback_data="settings|main")],
+        [InlineKeyboardButton("📤 Експорт CSV", callback_data="sys|export"), InlineKeyboardButton(f"🕒 Час: {tz_lbl}", callback_data="settings|tz")],
+        [InlineKeyboardButton("♻️ Скидання бота", callback_data="db_reset_ask")],
+        [InlineKeyboardButton("⬅️ Назад", callback_data="settings|main")],
     ])
 
 
@@ -1940,7 +1972,7 @@ def filters_keyboard(rt=None):
         ],
         [InlineKeyboardButton((f"• ±{v}хв •" if nm == v else f"±{v}хв"), callback_data=f"set_news|{v}") for v in (5, 15, 30)],
         [
-            InlineKeyboardButton(("• 🕘 09:00–22:30 •" if sched == "day_window" else "🕘 09:00–22:30"), callback_data="set_as_sched|day_window"),
+            InlineKeyboardButton(("• 🕗 08:00–22:30 •" if sched == "day_window" else "🕗 08:00–22:30"), callback_data="set_as_sched|day_window"),
             InlineKeyboardButton(("• ☀️ Лондон+НЙ •" if sched == "active_sessions" else "☀️ Лондон+НЙ"), callback_data="set_as_sched|active_sessions"),
             InlineKeyboardButton(("• 🌙 24/5 •" if sched == "24_5" else "🌙 24/5"), callback_data="set_as_sched|24_5"),
         ],
@@ -1990,6 +2022,7 @@ def pairs_keyboard(auto_map=None):
             row = []
     if row:
         rows.append(row)
+    rows.append([InlineKeyboardButton("▶️ Зняти паузи з пар", callback_data="v20|mute_reset")])
     rows.append([InlineKeyboardButton("⬅️ Назад", callback_data="cat|MAIN")])
     return InlineKeyboardMarkup(rows)
 
@@ -2174,7 +2207,7 @@ def _settings_summary_text(rt=None):
     src_lbl = "Dukascopy" if rt["bt_source"] == "dukascopy" else "Yahoo"
     cur_p = _detect_preset(rt)
     p_lbl = SETTINGS_PRESETS[cur_p]["label"] if cur_p else "🔧 Ручний"
-    sched_lbl = {"day_window": "09:00–22:30 (Пн–Пт)", "active_sessions": "Лондон + НЙ", "24_5": "24/5"}.get(rt.get("autoscan_schedule", "day_window"), "09:00–22:30 (Пн–Пт)")
+    sched_lbl = {"day_window": "08:00–22:30 (Пн–Пт)", "active_sessions": "Лондон + НЙ", "24_5": "24/5"}.get(rt.get("autoscan_schedule", "day_window"), "08:00–22:30 (Пн–Пт)")
     cd_lim = int(rt.get("loss_cooldown_limit", 2))
     cd_lbl = "вимкнено" if cd_lim == 0 else f"після {cd_lim} LOSS ({rt.get('loss_cooldown_mins', 30)} хв)"
     ai_lbl = {"on": "Увімк (чат + скріншоти)", "antitilt": "Тільки анти-тілт", "off": "Вимк"}.get(rt.get("ai_mode", "on"), "Увімк")
@@ -2350,7 +2383,17 @@ def show_stats(chat_id, period="all"):
         auto_global = {k for (_, _, k) in raw_map} if isinstance(raw_map, dict) else set()
     except Exception:
         auto_global = set()
-    return stats_text(rows, period, auto_disabled_global=auto_global, payout=rt["payout"], wr_threshold=rt["wr_threshold"])
+    try:
+        _paused = set(_load_manual_paused_pairs())
+    except Exception:
+        _paused = set()
+    try:
+        for _p in PAIRS_MAP:
+            if v20.is_pair_ai_muted(database, _p):
+                _paused.add(_p)
+    except Exception:
+        pass
+    return stats_text(rows, period, auto_disabled_global=auto_global, payout=rt["payout"], wr_threshold=rt["wr_threshold"], paused_pairs=_paused)
 
 
 def handle_message(update, context):
@@ -2617,18 +2660,21 @@ def handle_calib_command(update, context):
     """Калібрування індексу впевненості + джерела цін виходу (лише адмін)."""
     if not require_admin(update):
         return
-    from calibration import build_calibration, format_calibration
-    rt = _get_runtime_settings()
-    cal = build_calibration(database.get_resolved_for_calibration(), payout=rt["payout"])
-    text = format_calibration(cal)
-    src = database.get_exit_source_stats()
-    if src:
-        text += "\n\n📡 <b>Джерело ціни виходу</b> (WR по джерелах):\n" + "\n".join(
-            f"• {html.escape(str(r['src']))}: {r['n']} угод, WR {(r['wins'] / max(1, r['wins'] + r['losses'])) * 100:.1f}%" for r in src
-        )
-        if len(src) > 1:
-            text += "\n⚠️ Розрахунок змішаними джерелами може зміщувати результат відносно ціни входу."
-    update.effective_message.reply_text(text, parse_mode="HTML")
+    try:
+        from calibration import build_calibration, format_calibration
+        rt = _get_runtime_settings()
+        cal = build_calibration(database.get_resolved_for_calibration(), payout=rt["payout"])
+        text = format_calibration(cal)
+        src_stats = database.get_exit_source_stats()
+        if src_stats:
+            text += "\n\n📡 <b>Джерело ціни виходу</b>:\n" + "\n".join(
+                f"• {html.escape(str(r['src']))}: {r['n']} угод, WR {(r['wins'] / max(1, r['wins'] + r['losses'])) * 100:.1f}%" for r in src_stats
+            )
+            if len(src_stats) > 1:
+                text += "\n⚠️ Змішані джерела можуть трохи зміщувати результат."
+        update.effective_message.reply_text(text, parse_mode="HTML")
+    except Exception as e:
+        update.effective_message.reply_text(f"⚠️ Помилка калібрування: {html.escape(str(e)[:150])}", parse_mode="HTML")
 
 
 def handle_export_command(update, context):
@@ -3034,6 +3080,9 @@ def handle_callback(update, context):
         _safe_edit(query, time_stats_text(database.get_strategy_time_stats(), payout=rt["payout"], wr_threshold=rt["wr_threshold"]), parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ До статистики", callback_data="stats|all")]]))
     elif action == "stats_presets":
         _safe_edit(query, preset_stats_text(database.get_preset_stats(chat_id=chat_id)), parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ До статистики", callback_data="stats|all")]]))
+    elif action == "shadow_stats":
+        rt = _get_runtime_settings()
+        _safe_edit(query, shadow_stats_text(database.get_shadow_summary(days=14), days=14, payout=rt["payout"]), parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Оновити", callback_data="shadow_stats"), InlineKeyboardButton("⬅️ До статистики", callback_data="stats|all")]]))
     elif action == "stats_matrix":
         rt = _get_runtime_settings()
         text = stats_matrix_text(database.get_detailed_pair_strategy_stats(), database.get_backtest_results(), payout=rt["payout"], wr_threshold=rt["wr_threshold"])
@@ -3077,7 +3126,12 @@ def handle_callback(update, context):
         _safe_edit(query, f"🔍 Завантажую Радар та S/R для <b>{html.escape(pair)}</b>…", parse_mode="HTML")
         def _run_radar_with_chart():
             txt = _build_pair_radar(pair)
-            bot.edit_message_text(chat_id=chat_id, message_id=msg_id, text=txt, parse_mode="HTML", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Оновити", callback_data=f"check_go|{pair}"), InlineKeyboardButton(f"📡 Сигнал ({pair})", callback_data=f"scan|pair|{pair}")], [InlineKeyboardButton("🤖 Поясни просто", callback_data=f"radar_ai|{pair}"), InlineKeyboardButton(f"🎯 Стратегії {pair}", callback_data=f"pair|{pair}")], [InlineKeyboardButton("⬅️ Інша пара", callback_data="check_menu")]]))
+            kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔄 Оновити", callback_data=f"check_go|{pair}"), InlineKeyboardButton(f"📡 Сигнал ({pair})", callback_data=f"scan|pair|{pair}")],
+                [InlineKeyboardButton("🤖 Поясни просто", callback_data=f"radar_ai|{pair}"), InlineKeyboardButton(f"🎯 Стратегії {pair}", callback_data=f"pair|{pair}")],
+                [InlineKeyboardButton("⬅️ Інша пара", callback_data="check_menu")],
+            ])
+            sent_photo = False
             try:
                 ticker = PAIRS_MAP.get(pair)
                 if ticker:
@@ -3088,9 +3142,18 @@ def handle_callback(update, context):
                     sr_p = sr_levels.analyze_pair_sr(pair, frames.get("5m"), frames.get("15m"), frames.get("60m"), live_price=lp) if frames else None
                     _r_exp = (sr_p or {}).get("recommended_exp")
                     _r_sub = "Радар пари" + (f" · експ. ~{int(_r_exp)} хв" if _r_exp else "")
-                    _send_signal_chart_async(chat_id, pair, frames.get("5m"), direction=(sr_p or {}).get("recommended_direction"), entry_price=lp, sr_plan=sr_p, tf_label="5M", subtitle=_r_sub, reply_to_message_id=msg_id)
+                    buf = chart_generator.render_signal_chart(pair, frames.get("5m"), direction=(sr_p or {}).get("recommended_direction"), entry_price=lp, sr_plan=sr_p, tf_label="5M", subtitle=_r_sub)
+                    if buf:
+                        bot.send_photo(chat_id=chat_id, photo=buf, caption=txt[:1024], parse_mode="HTML", reply_markup=kb)
+                        sent_photo = True
+                        try:
+                            bot.delete_message(chat_id=chat_id, message_id=msg_id)
+                        except Exception:
+                            pass
             except Exception:
                 logger.debug("ignored exception", exc_info=True)
+            if not sent_photo:
+                bot.edit_message_text(chat_id=chat_id, message_id=msg_id, text=txt, parse_mode="HTML", reply_markup=kb)
         threading.Thread(target=_run_radar_with_chart, daemon=True).start()
     elif action == "scan":
         sub = parts[1] if len(parts) > 1 else "menu"
@@ -3578,7 +3641,7 @@ def _apply_v26_live_whitelist():
     """Одноразово застосовує готовий список V26 (89 схвалених + граничні кандидати),
     вимикає й приховує решту стратегій та вмикає approved_only=1."""
     try:
-        if database.get_bot_setting("live_v28_6_applied") == "1":
+        if database.get_bot_setting("live_v28_7_applied") == "1":
             return
         wl_path = Path(__file__).resolve().parent / "live_v26_whitelist.json"
         if not wl_path.exists():
@@ -3610,14 +3673,14 @@ def _apply_v26_live_whitelist():
         }, ensure_ascii=False))
         database.set_bot_setting("approved_only", "1")
         save_strategies_config(wl_cfg_snap)
-        database.set_bot_setting("live_v28_6_applied", "1")
+        database.set_bot_setting("live_v28_7_applied", "1")
         global _HS_COMBOS_CACHE
         with _CFG_LOCK:
             _HS_COMBOS_CACHE = {str(x) for x in (wl.get("high_streak_combos") or [])}
         global _CONF_WEIGHTS_CACHE
         with _CFG_LOCK:
             _CONF_WEIGHTS_CACHE = {str(k): float(v) for k, v in (wl.get("confluence_weights") or {}).items()}
-        logger.info("V28.4 live whitelist applied: %d combos, %d active, %d hidden, %d high-streak cooldown", len(wl_set), len(active_set), len(deleted_list), len(wl.get("high_streak_combos") or []))
+        logger.info("V28.7 live whitelist applied: %d combos, %d active, %d hidden, %d high-streak cooldown", len(wl_set), len(active_set), len(deleted_list), len(wl.get("high_streak_combos") or []))
     except Exception as e:
         logger.warning("Не вдалося застосувати live_v26_whitelist.json: %s", e)
 
@@ -3683,14 +3746,8 @@ def _v20_menu_keyboard() -> InlineKeyboardMarkup:
             InlineKeyboardButton("📐 Канали / Фігури", callback_data="v20|patterns"),
         ],
         [
-            InlineKeyboardButton("📊 Статистика розгону", callback_data="jrn|ramp_stats"),
-            InlineKeyboardButton("⚔️ Бот vs Я", callback_data="jrn|bvm"),
+            InlineKeyboardButton("⬅️ Назад", callback_data="settings|main"),
         ],
-        [
-            InlineKeyboardButton("🟩 Календар дисципліни", callback_data="jrn|heatmap"),
-            InlineKeyboardButton("🧠 ШІ-аудит розгону", callback_data="v20|ai_audit"),
-        ],
-        [InlineKeyboardButton("♻️ Увімкнути всі авто-вимкнені пари", callback_data="v20|mute_reset")],
     ])
 
 
@@ -3796,23 +3853,27 @@ def _send_patterns_scan(chat_id):
                     df5 = fr.get("5m")
                     ch = cp.analyze_channel(df15)
                     if ch and ch.get("confirmed"):
-                        tag = "⚠️ недохід" if ch.get("undershoot") else ("🔥 ВХІД" if ch.get("signal") else "очікування")
-                        hits_ch.append(f"• <b>{p}</b>: {ch['type']} ({ch['top_touches']}+{ch['bot_touches']}) · {tag}")
+                        _ch_ua = {"FLAT": "боковий коридор", "UP": "висхідний коридор", "DOWN": "низхідний коридор"}.get(ch.get("type", ""), "коридор")
+                        tag = "⚠️ не дійшла до краю (можливий пробій)" if ch.get("undershoot") else ("🔥 біля краю — можливий відбій" if ch.get("signal") else "чекаємо краю")
+                        hits_ch.append(f"• <b>{p}</b>: {_ch_ua} · {tag}")
                     pat = cp.detect_latest_pattern(df15)
                     if pat:
-                        hits_pat.append(f"• <b>{p}</b>: <b>{html.escape(pat['name'])}</b> ({pat['direction']}) — {html.escape(pat['reason'])}")
+                        _dir_ua = "ВГОРУ" if pat.get("direction") == "CALL" else "ВНИЗ"
+                        hits_pat.append(f"• <b>{p}</b>: <b>{html.escape(pat['name'])}</b> ({_dir_ua})")
                     st = cp.detect_stretch_anomaly(p, df5)
                     if st:
-                        hits_str.append(f"• <b>{p}</b>: {st['move5_atr']:+.1f} ATR / {st['streak']} свічок → {st['hint']}")
+                        _move_ua = "сильно впала" if float(st.get("move5_atr", 0)) < 0 else "сильно виросла"
+                        _hint_ua = "ВГОРУ" if "CALL" in str(st.get("hint", "")) else "ВНИЗ"
+                        hits_str.append(f"• <b>{p}</b>: {_move_ua} за {st['streak']} свічок → можливий відкат <b>{_hint_ua}</b>")
                 except Exception:
                     continue
-            lines = ["📐 <b>СКРИНЕР КАНАЛІВ, ФІГУР ТА РОЗТЯГНЕНЬ</b>"]
-            lines.append("\n<b>Канали (15M):</b>")
-            lines.extend(hits_ch[:10] if hits_ch else ["• Підтверджених каналів (4+ торкань) зараз немає."])
-            lines.append("\n<b>Графічні фігури (15M):</b>")
-            lines.extend(hits_pat[:8] if hits_pat else ["• Активних пробоїв фігур зараз немає."])
-            lines.append("\n<b>Аномальні розтягнення (5M):</b>")
-            lines.extend(hits_str[:8] if hits_str else ["• Екстремальних серій зараз немає."])
+            lines = ["📐 <b>ОГЛЯД КОРИДОРІВ ТА РІЗКИХ РУХІВ</b>"]
+            lines.append("\n<b>Коридори:</b>")
+            lines.extend(hits_ch[:10] if hits_ch else ["• Чітких коридорів зараз немає."])
+            lines.append("\n<b>Пробої фігур:</b>")
+            lines.extend(hits_pat[:8] if hits_pat else ["• Активних пробоїв зараз немає."])
+            lines.append("\n<b>Різкі рухи (можливий відкат):</b>")
+            lines.extend(hits_str[:8] if hits_str else ["• Різких рухів зараз немає."])
             bot.send_message(chat_id=chat_id, text="\n".join(lines), parse_mode="HTML")
         except Exception as e:
             bot.send_message(chat_id=chat_id, text=f"❌ Помилка скану: {html.escape(str(e)[:150])}", parse_mode="HTML")
@@ -3931,7 +3992,7 @@ def handle_v20_command(update, context):
     if not is_allowed(update.effective_chat.id, update.effective_user.id):
         return
     update.effective_message.reply_text(
-        "🚀 <b>Меню V20</b> — Паспорт дня, Сила валют, Канали/Фігури, Бектест V20 та аналітика:",
+        "🌍 <b>Огляд ринку</b> — настрій дня, сила валют і коридори:",
         parse_mode="HTML", reply_markup=_v20_menu_keyboard(),
     )
 

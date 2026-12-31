@@ -170,6 +170,24 @@ def init_db():
             cursor.execute("CREATE TABLE IF NOT EXISTS backtest_results (pair_name VARCHAR(50) NOT NULL, strategy_key VARCHAR(50) NOT NULL, wins INT NOT NULL DEFAULT 0, total INT NOT NULL DEFAULT 0, win_rate NUMERIC NOT NULL DEFAULT 0, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (pair_name, strategy_key));")
             cursor.execute("CREATE TABLE IF NOT EXISTS bot_settings (setting_key VARCHAR(64) PRIMARY KEY, setting_value TEXT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);")
             cursor.execute("CREATE TABLE IF NOT EXISTS filtered_logs (id SERIAL PRIMARY KEY, chat_id BIGINT, log_text TEXT, timestamp REAL);")
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS shadow_signals (
+                    id SERIAL PRIMARY KEY,
+                    ts_open DOUBLE PRECISION NOT NULL,
+                    ts_close DOUBLE PRECISION NOT NULL,
+                    pair_name VARCHAR(32) NOT NULL,
+                    ticker VARCHAR(64),
+                    strategy_key VARCHAR(64) NOT NULL,
+                    direction VARCHAR(8) NOT NULL,
+                    entry_price DOUBLE PRECISION NOT NULL,
+                    exit_price DOUBLE PRECISION,
+                    exp_min INT NOT NULL,
+                    reason VARCHAR(40) NOT NULL,
+                    status VARCHAR(16) NOT NULL DEFAULT 'OPEN',
+                    result VARCHAR(16)
+                );
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_shadow_status_close ON shadow_signals (status, ts_close);")
             cursor.execute("CREATE TABLE IF NOT EXISTS system_prompts (prompt_key VARCHAR(100) PRIMARY KEY, prompt_text TEXT);")
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS journal_trades (
@@ -1509,6 +1527,109 @@ def get_preset_stats(chat_id=None) -> dict:
     except Exception as e:
         logger.error(f"⚠️ Помилка get_preset_stats: {e}")
         return out
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+# =========================================================
+# V28.7.1: Легкий тіньовий режим (Shadow Mode)
+# =========================================================
+def add_shadow_signal(pair_name: str, ticker: str, strategy_key: str, direction: str, entry_price: float, exp_min: int, reason: str, ts_open: float | None = None) -> bool:
+    conn = None
+    try:
+        t0 = float(ts_open if ts_open is not None else time.time())
+        em = max(1, int(exp_min or 5))
+        t1 = t0 + em * 60.0
+        conn = get_connection()
+        with conn.cursor() as cursor:
+            cursor.execute(
+                """INSERT INTO shadow_signals
+                   (ts_open, ts_close, pair_name, ticker, strategy_key, direction, entry_price, exp_min, reason, status)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'OPEN')""",
+                (t0, t1, str(pair_name), str(ticker or ""), str(strategy_key), str(direction), float(entry_price), em, str(reason)[:40]),
+            )
+        conn.commit()
+        return True
+    except Exception as e:
+        logger.debug("add_shadow_signal skipped: %s", e)
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def close_due_shadow_signals(get_price_at_fn, now_ts: float | None = None, retention_days: int = 21) -> int:
+    conn = None
+    closed = 0
+    try:
+        now_f = float(now_ts if now_ts is not None else time.time())
+        conn = get_connection()
+        with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute(
+                """SELECT id, ts_close, pair_name, ticker, direction, entry_price
+                   FROM shadow_signals
+                   WHERE status = 'OPEN' AND ts_close <= %s
+                   ORDER BY ts_close ASC
+                   LIMIT 50""",
+                (now_f,),
+            )
+            due = cursor.fetchall() or []
+            for r in due:
+                tkr = str(r.get("ticker") or r.get("pair_name") or "").strip()
+                t_close = float(r["ts_close"])
+                exit_p = get_price_at_fn(tkr, t_close) if get_price_at_fn else None
+                if exit_p is None:
+                    if now_f - t_close > 180.0:
+                        cursor.execute("UPDATE shadow_signals SET status='EXPIRED', result='NO_PRICE' WHERE id=%s", (r["id"],))
+                        closed += 1
+                    continue
+                ep = float(r["entry_price"])
+                xp = float(exit_p)
+                if xp == ep:
+                    res = "DRAW"
+                elif r["direction"] == "CALL":
+                    res = "WIN" if xp > ep else "LOSS"
+                else:
+                    res = "WIN" if xp < ep else "LOSS"
+                cursor.execute(
+                    "UPDATE shadow_signals SET status='CLOSED', exit_price=%s, result=%s WHERE id=%s",
+                    (xp, res, r["id"]),
+                )
+                closed += 1
+            cutoff = now_f - max(7, int(retention_days)) * 86400.0
+            cursor.execute("DELETE FROM shadow_signals WHERE ts_open < %s", (cutoff,))
+        conn.commit()
+        return closed
+    except Exception as e:
+        logger.debug("close_due_shadow_signals skipped: %s", e)
+        return closed
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def get_shadow_summary(days: int = 14) -> list[dict]:
+    conn = None
+    try:
+        since = time.time() - max(1, int(days)) * 86400.0
+        conn = get_connection()
+        with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+            cursor.execute(
+                """SELECT reason,
+                          COUNT(*) FILTER (WHERE status='CLOSED' AND result='WIN') AS wins,
+                          COUNT(*) FILTER (WHERE status='CLOSED' AND result='LOSS') AS losses,
+                          COUNT(*) FILTER (WHERE status='OPEN') AS open_cnt
+                   FROM shadow_signals
+                   WHERE ts_open >= %s
+                   GROUP BY reason
+                   ORDER BY (COUNT(*) FILTER (WHERE status='CLOSED' AND result IN ('WIN','LOSS'))) DESC, open_cnt DESC""",
+                (since,),
+            )
+            return [dict(x) for x in (cursor.fetchall() or [])]
+    except Exception as e:
+        logger.debug("get_shadow_summary skipped: %s", e)
+        return []
     finally:
         if conn is not None:
             conn.close()

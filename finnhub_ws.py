@@ -99,10 +99,11 @@ def on_message(ws, message):
                 price = item.get("p")
                 if sym and price:
                     ts = float(item.get("t") or time.time() * 1000) / 1000.0
-                    live_prices[sym] = (float(price), ts)
-                    _remember_tick(sym, float(price), ts)
                     _last_tick_ts = time.time()
-                    tick_candles.add_tick(sym, price, item.get("t"))
+                    if tick_candles.add_tick(sym, price, item.get("t")):
+                        p_f = float(price)
+                        live_prices[sym] = (p_f, ts)
+                        _remember_tick(sym, p_f, ts)
     except Exception as e:
         logger.error(f"⚠️ Помилка обробки WS повідомлення: {_scrub_token(e)}")
 
